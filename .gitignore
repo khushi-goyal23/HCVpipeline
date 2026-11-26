@@ -1,0 +1,11 @@
+data/raw/
+results/
+__pycache__/
+.venv/
+*.pt
+*.pkl
+
+.venv_tox/
+model/
+data/processed/
+sweeps/*/cfg*/
