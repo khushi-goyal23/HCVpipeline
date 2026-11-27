@@ -44,7 +44,7 @@ Test ROC-AUC, mean +/- sd over 100 seeds, cluster-aware split:
 - NS3/4A has no usable signal; the apparent signal under a random split is leakage between similar peptides.
 - Our toxicity RF reaches AUC 0.938 vs 0.950 for pretrained ToxinPred3 on the same independent test set (ours trained on 80% of the training data).
 - Classifier tuning (`results/clf_tuning`) changes test AUC by about 0.01-0.04; default settings are close to optimal.
-- Generator (seed 8): 99% valid, 99% unique, 99% novel; the prompt controls length, charge and hydrophobicity (see `controllability.png`).
+- Conditional generator, 20 seeds: validity 0.995, novelty 0.998, anti-HCV hit rate 0.384 +/- 0.047 vs 0.297 +/- 0.014 random (median-like seed 16); prompts control length, charge and hydrophobicity (see `controllability.png`).
 
 See `docs/PAPER_UPDATES.md` for the changes relative to the original methodology and the limitations.
 

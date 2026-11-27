@@ -16,7 +16,7 @@
 - Toxicity (independent test set): RF 0.937 +/- 0.002; pretrained ToxinPred3 0.950 on the same set.
 - NS3/4A: 0.41-0.56 (no signal). Random split: 0.58-0.71, i.e. leakage between similar peptides.
 - Unconditional VAE, 20 seeds: validity 0.990, novelty 0.991, diversity 0.997, anti-HCV hit rate 0.435 +/- 0.027 vs 0.299 +/- 0.022 for composition-matched random.
-- Conditional VAE: prompts monotonically control length, charge and GRAVY (`controllability.png`); the NS3 prompt raises the HCV-specific score (0.21 -> 0.56 in the seed-8 run). The 20-seed study of the conditional model was still running when this file was written; add its numbers from `results/seed_study_vae_cond`.
+- Conditional VAE, 20 seeds (median-like seed 16): validity 0.995 +/- 0.002, novelty 0.998 +/- 0.003, diversity 0.998, length-distribution gap to real data 0.105 +/- 0.021 (unconditional: 0.182), reconstruction accuracy 0.296 +/- 0.018 (unconditional: 0.287); anti-HCV hit rate 0.384 +/- 0.047 vs 0.297 +/- 0.014 for composition-matched random; HCV-specific hit rate 0.196 +/- 0.036 vs 0.140 +/- 0.013. Composition match is slightly worse than the unconditional model (JS distance 0.058 vs 0.038). Prompts monotonically control length, charge and GRAVY (`controllability.png`); in the seed-8 run the NS3 prompt raises the HCV-specific score 0.21 -> 0.56.
 
 ## Limitations to state
 1. AVPdb is both the generator corpus and the source of positive labels; judges measure resemblance to known antivirals, not activity. The HCV-specific task reduces but does not remove this.
