@@ -54,7 +54,7 @@ def cmd_generate(cfg, seed, outdir, clf_dir, m, sp):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("cmd"); p.add_argument("--config", default="configs/default.yaml")
-    p.add_argument("--seed", type=int); p.add_argument("--tag"); p.add_argument("--clf-dir")
+    p.add_argument("--seed", type=int); p.add_argument("--vae-seed", type=int); p.add_argument("--tag"); p.add_argument("--clf-dir")
     p.add_argument("--start", type=int, default=1); p.add_argument("--end", type=int, default=100)
     p.add_argument("--jobs", type=int, default=-1); p.add_argument("--grid", default="full")
     for k, t in [("arch", str), ("hidden", int), ("latent", int), ("dropout", float), ("beta", float), ("emb", int), ("epochs", int), ("word_dropout", float)]:
@@ -75,8 +75,9 @@ def main():
             D.build_all(cfg); C.run_all(cfg, seed, f"{root}/classify"); clf_dir = f"{root}/classify"
         judges, tox = get_judges(cfg, clf_dir)
         fns = dict(anti_hcv=judges["anti_hcv"], ns3=judges["ns3"], nontoxic=lambda s: 1 - tox.p_toxic(list(s)))
-        m, sp, rec = vae_train_eval(cfg, seed, f"{root}/vae", fns, quiet=False)
-        df, short = cmd_generate(cfg, seed, f"{root}/vae", clf_dir, m, sp)
+        vs = a.vae_seed if a.vae_seed is not None else seed
+        m, sp, rec = vae_train_eval(cfg, vs, f"{root}/vae", fns, quiet=False)
+        df, short = cmd_generate(cfg, vs, f"{root}/vae", clf_dir, m, sp)
         print(json.dumps({k: (round(v, 3) if isinstance(v, float) else v) for k, v in rec.items()}, indent=1))
         print(f"{len(df)} candidates, {len(short)} shortlisted -> {root}/vae/shortlist.csv")
     elif a.cmd == "seeds-vae":

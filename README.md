@@ -12,7 +12,7 @@ Put `AVPdb_data.tsv` in `data/raw/`, Pred-AHCP `P_N.csv`/`Validation.csv` in `da
 ## Commands
 | Command | What it does |
 |---|---|
-| `python run.py all --seed 45 --tag main` | data -> classifiers -> VAE -> generate -> score/filter (about 2 min on CPU) |
+| `python run.py all --seed 45 --vae-seed 8 --tag final` | data -> classifiers -> VAE -> generate -> score/filter (about 2 min on CPU) |
 | `python run.py seeds-clf --start 1 --end 100` | classifier seed study, picks the median-like seed |
 | `python run.py sweep --tag sweep_main --clf-dir results/main/classify` | VAE hyperparameter grid (GRU/LSTM, hidden, latent, dropout, beta) |
 | `python run.py seeds-vae --clf-dir results/main/classify` | VAE seed study |
@@ -36,3 +36,5 @@ Long jobs: `nohup python run.py sweep ... > results/sweep.log 2>&1 &`. Everythin
 - 18 validation sequences are a sanity check only.
 - NS3/4A labels come from % inhibition in AVPdb (>=20 positive, <=5 negative), mostly alanine-scan series; the task is too small and too homogeneous.
 - Pred-AHCP and ToxinPred3 licences should be checked before redistributing their data/models; `data/raw`, `model/` and `results/` are git-ignored.
+
+VAE seed study (20 seeds): validity 0.990 +/- 0.004, novelty 0.991 +/- 0.003, anti-HCV hit rate 0.435 +/- 0.027 vs 0.299 +/- 0.022 random; median-like seed 8. See `docs/PAPER_UPDATES.md` for what changed relative to the original methodology.
