@@ -1,0 +1,16 @@
+{
+ "corpus": 1785,
+ "anti_hcv": 652,
+ "anti_hcv_pos": 326,
+ "ns3": 147,
+ "ns3_pos": 44,
+ "hcv_specific": 1768,
+ "hcv_specific_pos": 414,
+ "tox_train": 8828,
+ "tox_test": 2208,
+ "tox_test_pos": 1104,
+ "overlap_anti_ns3": 69,
+ "overlap_anti_pos_corpus": 326,
+ "overlap_anti_neg_corpus": 4,
+ "overlap_ns3_corpus": 147
+}

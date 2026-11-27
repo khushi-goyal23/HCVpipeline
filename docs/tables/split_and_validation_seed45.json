@@ -1,0 +1,63 @@
+{
+ "anti_hcv": {
+  "n_train": 530,
+  "n_test": 122,
+  "len_ks_stat": 0.02622950819672131,
+  "len_ks_p": 0.9999988802072991,
+  "mean_len_train": 15.854716981132075,
+  "mean_len_test": 15.934426229508198,
+  "pos_frac_train": 0.4962264150943396,
+  "pos_frac_test": 0.5163934426229508,
+  "exact_overlap": 0,
+  "validation": {
+   "model": "RF",
+   "n": 18,
+   "n_pos": 9,
+   "acc": 1.0,
+   "f1": 1.0,
+   "mcc": 1.0,
+   "auc": 1.0,
+   "prauc": 1.0,
+   "sens": 1.0,
+   "spec": 1.0,
+   "bacc": 1.0
+  },
+  "judge_model": "RF"
+ },
+ "hcv_specific": {
+  "n_train": 1422,
+  "n_test": 346,
+  "len_ks_stat": 0.07163646415128086,
+  "len_ks_p": 0.10863142093480371,
+  "mean_len_train": 18.77426160337553,
+  "mean_len_test": 19.58092485549133,
+  "pos_frac_train": 0.23417721518987342,
+  "pos_frac_test": 0.23410404624277456,
+  "exact_overlap": 0,
+  "judge_model": "LGBM"
+ },
+ "ns3": {
+  "n_train": 117,
+  "n_test": 30,
+  "len_ks_stat": 0.23333333333333334,
+  "len_ks_p": 0.12453972125507978,
+  "mean_len_train": 13.196581196581196,
+  "mean_len_test": 13.266666666666667,
+  "pos_frac_train": 0.29914529914529914,
+  "pos_frac_test": 0.3,
+  "exact_overlap": 0,
+  "judge_model": "LR"
+ },
+ "toxicity": {
+  "n_train": 7062,
+  "n_test": 2208,
+  "len_ks_stat": 0.01598266287417039,
+  "len_ks_p": 0.7758312766469648,
+  "mean_len_train": 22.008212970829792,
+  "mean_len_test": 22.067481884057973,
+  "pos_frac_train": 0.5011328235627301,
+  "pos_frac_test": 0.5,
+  "exact_overlap": 0,
+  "judge_model": "RF"
+ }
+}
