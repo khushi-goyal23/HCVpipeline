@@ -9,3 +9,4 @@ __pycache__/
 model/
 data/processed/
 sweeps/*/cfg*/
+data/

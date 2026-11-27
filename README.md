@@ -1,40 +1,54 @@
 # HCV NS3/4A peptide generation and screening
 
-GRU-VAE trained on AVPdb generates peptides; classifiers screen them (anti-HCV activity, NS3/4A inhibition) and pretrained ToxinPred3 flags toxicity.
+A conditional GRU-VAE trained on AVPdb generates anti-HCV peptide candidates from a prompt (target, length, charge, hydrophobicity). Four classifiers screen them: anti-HCV activity, HCV-specificity, NS3/4A inhibition and toxicity.
 
 ## Setup
 ```
 pip install -r requirements.txt
-python -m venv .venv_tox && .venv_tox/Scripts/pip install "scikit-learn==1.2.2" "numpy<2" "pandas<2.2"   # ToxinPred3 pickle needs old sklearn
 ```
-Put `AVPdb_data.tsv` in `data/raw/`, Pred-AHCP `P_N.csv`/`Validation.csv` in `data/raw/predahcp/`, and `toxinpred3.0_model.pkl` (raghavagps/toxinpred3) in `model/`.
+Data (not in git, see licences below): `data/raw/AVPdb_data.tsv`; `data/raw/predahcp/{P_N,Validation}.csv` (Pred-AHCP); `data/raw/toxinpred3/{train,test}_{pos,neg}.csv` (raghavagps/toxinpred3, `dataset/`).
+Optional external check only: `model/toxinpred3.0_model.pkl` plus `python -m venv .venv_tox && .venv_tox/Scripts/pip install "scikit-learn==1.2.2" "numpy<2" "pandas<2.2"` (the pickle predates scikit-learn 1.3).
 
 ## Commands
 | Command | What it does |
 |---|---|
-| `python run.py all --seed 45 --vae-seed 8 --tag final` | data -> classifiers -> VAE -> generate -> score/filter (about 2 min on CPU) |
-| `python run.py seeds-clf --start 1 --end 100` | classifier seed study, picks the median-like seed |
-| `python run.py sweep --tag sweep_main --clf-dir results/main/classify` | VAE hyperparameter grid (GRU/LSTM, hidden, latent, dropout, beta) |
-| `python run.py seeds-vae --clf-dir results/main/classify` | VAE seed study |
-| `streamlit run app/app.py` | dashboard |
+| `python run.py all --seed 45 --vae-seed 8 --tag final2` | data, 4 classifier tasks x 5 models, conditional VAE, generation, scoring, filtering (about 8 min on CPU) |
+| `python run.py seeds-clf --start 1 --end 100 --tag seed_study_clf_v2` | classifier seed study, median-like seed per task |
+| `python run.py seeds-clf --split-mode random --tasks anti_hcv,hcv_specific,ns3 --tag ablation_random_split` then `python run.py ablation-plot` | naive vs cluster-aware split |
+| `python run.py clf-grid --seed 45 --tag clf_tuning` | hyperparameter grids for every classifier |
+| `python run.py sweep --tag sweep_main --clf-dir results/final2/classify` | VAE grid (GRU/LSTM, hidden, latent, dropout, beta) |
+| `python run.py seeds-vae --start 1 --end 20 --clf-dir results/final2/classify --tag seed_study_vae_cond` | VAE seed study |
+| `python run.py compare-tox --tag toxicity_vs_toxinpred3 --clf-dir results/final2/classify` | our toxicity model vs pretrained ToxinPred3 |
+| `streamlit run app/app.py` | dashboard: live prompted generation, paste-a-sequence scoring, model report |
 
-Long jobs: `nohup python run.py sweep ... > results/sweep.log 2>&1 &`. Everything lands in `results/<tag>/` (metrics CSV/JSON, plots, judges, candidates).
+Long jobs: `nohup python run.py <cmd> ... > results/x.log 2>&1 &`. Everything lands in `results/<tag>/` (metrics, plots, judges, candidates).
 
-## Design choices
-- Splits keep similar peptides (3-mer Jaccard >= 0.5) together, then pick the cluster assignment whose label ratio and length distribution best match (KS test reported).
-- Features: AAC, CKSAAP (gaps 0-2), physicochemical; mutual information then VIF, fit on train only.
-- Seeds: report mean +/- sd; use the median-like seed, not the best.
-- GRU default (beat LSTM in the sweep); hidden 128 so parameters stay within about 4 per training token.
+## Design
+- **Splits:** similar peptides (3-mer Jaccard >= 0.5) are kept together; the cluster assignment whose label ratio and length distribution match best is chosen (KS test reported). Toxicity uses the published independent test set.
+- **Features:** AAC, CKSAAP (gaps 0-2), physicochemical; mutual information then VIF, fit on the training split only.
+- **Classifiers:** LR, SVM, RF, XGBoost, LightGBM. Metrics: accuracy, F1, MCC, ROC-AUC, PR-AUC, sensitivity, specificity.
+- **Tasks:** `anti_hcv` (Pred-AHCP), `hcv_specific` (HCV vs other-virus antivirals from AVPdb, removes the "AVPdb vs not" shortcut), `ns3` (AVPdb % inhibition >= 20 vs <= 5), `toxicity` (ToxinPred3 data).
+- **Generator:** GRU-VAE, hidden 128, latent 16, 122k parameters (4.1 per training token). Conditioning vector: length, net charge, GRAVY, HCV flag, NS3 flag.
+- **Seeds:** classifiers 100, VAE 20; median-like seed, never the maximum.
 
-## Results (seed 45, CPU)
-- Anti-HCV, 100 seeds, test ROC-AUC: XGB 0.900 +/- 0.045, RF 0.891, SVM 0.832, LR 0.794. Median-like seed 45.
-- NS3/4A (147 sequences, 44 positive): ROC-AUC 0.45 +/- 0.15. No usable signal; not used for ranking.
-- Generator: 99% valid, 98.5% unique, 99% novel; predicted anti-HCV positive 45% vs 31% for composition-matched random and 25% for uniform random (real held-out AVPdb: 43%).
+## Results
+Test ROC-AUC, mean +/- sd over 100 seeds, cluster-aware split:
+
+| Task | Best model | ROC-AUC | Random-split AUC (leaky) |
+|---|---|---|---|
+| Anti-HCV | XGB | 0.900 +/- 0.045 | 0.966 |
+| HCV-specific | RF | 0.929 +/- 0.034 | 0.984 |
+| Toxicity (independent test) | RF | 0.937 +/- 0.002 | n/a |
+| NS3/4A | LGBM | 0.559 +/- 0.107 (others 0.41-0.45) | 0.58-0.71 |
+
+- NS3/4A has no usable signal; the apparent signal under a random split is leakage between similar peptides.
+- Our toxicity RF reaches AUC 0.938 vs 0.950 for pretrained ToxinPred3 on the same independent test set (ours trained on 80% of the training data).
+- Classifier tuning (`results/clf_tuning`) changes test AUC by about 0.01-0.04; default settings are close to optimal.
+- Generator (seed 8): 99% valid, 99% unique, 99% novel; the prompt controls length, charge and hydrophobicity (see `controllability.png`).
+
+See `docs/PAPER_UPDATES.md` for the changes relative to the original methodology and the limitations.
 
 ## Caveats
-- AVPdb is both the generator corpus and the source of the positive labels, and Pred-AHCP negatives are other bioactive peptides, so the anti-HCV judge partly detects "AVPdb-like". The hit-rate comparison shows the generator matches real data, not wet-lab activity.
-- 18 validation sequences are a sanity check only.
-- NS3/4A labels come from % inhibition in AVPdb (>=20 positive, <=5 negative), mostly alanine-scan series; the task is too small and too homogeneous.
-- Pred-AHCP and ToxinPred3 licences should be checked before redistributing their data/models; `data/raw`, `model/` and `results/` are git-ignored.
-
-VAE seed study (20 seeds): validity 0.990 +/- 0.004, novelty 0.991 +/- 0.003, anti-HCV hit rate 0.435 +/- 0.027 vs 0.299 +/- 0.022 random; median-like seed 8. See `docs/PAPER_UPDATES.md` for what changed relative to the original methodology.
+- AVPdb is the generator corpus and the source of positive labels; judge scores measure resemblance to known antivirals, not wet-lab activity.
+- 18 Pred-AHCP validation sequences are a sanity check only.
+- Pred-AHCP (repo licence not stated) and ToxinPred3 (GPL-3.0) data are not redistributed here; `data/`, `model/` and `results/` are git-ignored. Check licences before sharing.

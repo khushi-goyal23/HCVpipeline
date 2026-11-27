@@ -33,16 +33,17 @@ class Judge:
         return self.clf.predict_proba(self.sel.transform(self.sc.transform(F.featurize(list(seqs)))))[:, 1]
 
 
-def load_judges(resdir, toxin_path):
-    j = {"anti_hcv": Judge(f"{resdir}/judge_anti_hcv.joblib"), "ns3": Judge(f"{resdir}/judge_ns3.joblib")}
-    tox = Toxin(toxin_path)
-    return j, tox
+def load_judges(resdir, toxin_path=None):
+    """Our own trained judges. toxin_path (pretrained ToxinPred3) is optional and only used for external comparison."""
+    j = {t: Judge(f"{resdir}/judge_{t}.joblib") for t in ["anti_hcv", "hcv_specific", "ns3", "toxicity"]}
+    return j, (Toxin(toxin_path) if toxin_path else None)
 
 
-def score_table(seqs, judges, tox):
-    t = tox.p_toxic(list(seqs))
-    df = pd.DataFrame({"seq": list(seqs), "length": [len(s) for s in seqs],
-                       "p_anti_hcv": judges["anti_hcv"](seqs), "p_ns3_inhibitor": judges["ns3"](seqs), "p_toxic": t})
+def score_table(seqs, judges, tox=None):
+    seqs = list(seqs)
+    df = pd.DataFrame({"seq": seqs, "length": [len(s) for s in seqs],
+                       "p_anti_hcv": judges["anti_hcv"](seqs), "p_hcv_specific": judges["hcv_specific"](seqs),
+                       "p_ns3_inhibitor": judges["ns3"](seqs), "p_toxic": judges["toxicity"](seqs)})
     pc = np.array([F.physchem(s) for s in seqs])
     for i, n in enumerate(F.PC_NAMES): df[n] = pc[:, i]
     return df

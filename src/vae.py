@@ -19,6 +19,18 @@ def set_seed(s):
     np.random.seed(s); torch.manual_seed(s)
 
 
+CDIM = 5  # [length/50, net charge/10, GRAVY/4.5, is_HCV, is_NS3]
+
+
+def cond_vec(seq, hcv=0, ns3=0):
+    pc = F.physchem(seq)  # len, mw, net_charge, ..., gravy at index 5
+    return [len(seq) / 50.0, float(np.clip(pc[2] / 10.0, -1, 1)), pc[5] / 4.5, float(hcv), float(ns3)]
+
+
+def cond_tensor(seqs, hcv, ns3):
+    return torch.tensor([cond_vec(s, h, n) for s, h, n in zip(seqs, hcv, ns3)], dtype=torch.float32)
+
+
 def encode(seqs, maxlen):
     """x: SOS + seq (decoder input), y: seq + EOS (target), padded to maxlen+1."""
     x = np.zeros((len(seqs), maxlen + 1), dtype=np.int64); y = x.copy()
@@ -29,48 +41,51 @@ def encode(seqs, maxlen):
 
 
 class VAE(nn.Module):
-    def __init__(self, arch="gru", emb=16, hidden=64, latent=16, dropout=0.2, word_dropout=0.2):
+    def __init__(self, arch="gru", emb=16, hidden=64, latent=16, dropout=0.2, word_dropout=0.2, cdim=0):
         super().__init__()
+        self.cdim = cdim
         R = nn.GRU if arch == "gru" else nn.LSTM
         self.arch, self.hidden, self.latent, self.wd = arch, hidden, latent, word_dropout
         self.emb = nn.Embedding(V, emb, padding_idx=PAD)
         self.enc = R(emb, hidden, batch_first=True)
-        self.mu, self.lv = nn.Linear(hidden, latent), nn.Linear(hidden, latent)
-        self.z2h = nn.Linear(latent, hidden)
+        self.mu, self.lv = nn.Linear(hidden + cdim, latent), nn.Linear(hidden + cdim, latent)
+        self.z2h = nn.Linear(latent + cdim, hidden)
         self.dec = R(emb, hidden, batch_first=True)
         self.drop = nn.Dropout(dropout)
         self.out = nn.Linear(hidden, V)
 
-    def encode(self, y):
+    def encode(self, y, c=None):
         """Encoder reads the sequence (target tokens without padding influence via packed lengths)."""
         lens = (y != PAD).sum(1).cpu()
         pk = nn.utils.rnn.pack_padded_sequence(self.drop(self.emb(y)), lens, batch_first=True, enforce_sorted=False)
         _, h = self.enc(pk)
         h = h[0] if self.arch == "lstm" else h
         h = h[-1]
+        if self.cdim: h = torch.cat([h, c], 1)
         return self.mu(h), self.lv(h)
 
-    def _init(self, z):
+    def _init(self, z, c=None):
+        if self.cdim: z = torch.cat([z, c], 1)
         h = torch.tanh(self.z2h(z)).unsqueeze(0)
         return (h, torch.zeros_like(h)) if self.arch == "lstm" else h
 
-    def decode(self, z, x):
+    def decode(self, z, x, c=None):
         if self.training and self.wd > 0:  # character dropout: weakens the decoder so z carries information
             m = (torch.rand_like(x, dtype=torch.float) < self.wd) & (x > SOS)
             x = x.masked_fill(m, PAD)
-        o, _ = self.dec(self.drop(self.emb(x)), self._init(z))
+        o, _ = self.dec(self.drop(self.emb(x)), self._init(z, c))
         return self.out(self.drop(o))
 
-    def forward(self, x, y):
-        mu, lv = self.encode(y)
+    def forward(self, x, y, c=None):
+        mu, lv = self.encode(y, c)
         z = mu + torch.randn_like(mu) * torch.exp(0.5 * lv) if self.training else mu
-        return self.decode(z, x), mu, lv
+        return self.decode(z, x, c), mu, lv
 
     @torch.no_grad()
-    def sample(self, n, maxlen, temp=1.0, z=None):
+    def sample(self, n, maxlen, temp=1.0, z=None, c=None):
         self.eval()
         z = torch.randn(n, self.latent) if z is None else z
-        state = self._init(z); x = torch.full((n, 1), SOS); outs = []
+        state = self._init(z, c); x = torch.full((n, 1), SOS); outs = []
         for _ in range(maxlen + 1):
             o, state = self.dec(self.emb(x), state)
             p = Fn.softmax(self.out(o[:, -1]) / temp, -1); p[:, :2] = 0  # never emit PAD/SOS
@@ -95,12 +110,12 @@ def loss_fn(logits, y, mu, lv, beta):
     return rec + beta * kl, rec, kl
 
 
-def run_epoch(m, x, y, bs, beta, opt=None):
+def run_epoch(m, x, y, c, bs, beta, opt=None):
     idx = torch.randperm(len(x)) if opt else torch.arange(len(x))
     m.train(bool(opt)); tot = np.zeros(3); ntok = 0
     with torch.set_grad_enabled(bool(opt)):
         for i in range(0, len(x), bs):
-            b = idx[i:i + bs]; lg, mu, lv = m(x[b], y[b])
+            b = idx[i:i + bs]; lg, mu, lv = m(x[b], y[b], None if c is None else c[b])
             L, rec, kl = loss_fn(lg, y[b], mu, lv, beta)
             if opt:
                 opt.zero_grad(); L.backward(); nn.utils.clip_grad_norm_(m.parameters(), 1.0); opt.step()
@@ -108,34 +123,101 @@ def run_epoch(m, x, y, bs, beta, opt=None):
     return tot / len(x)
 
 
+def generator_table(cfg):
+    """Unique clean AVPdb peptides (min..max length) with metadata flags: is_hcv, is_ns3 (target contains NS3)."""
+    c = cfg["data"]; d = D.load_avpdb(cfg)
+    d = d[d["Sequence"].str.len().between(c["min_len"], c["max_len"])]
+    d = d.assign(h=(d["Virus"].astype(str) == "Hepatitis C virus").astype(int),
+                 n=d["Target"].astype(str).str.contains("NS3", case=False).astype(int))
+    g = d.groupby("Sequence").agg(hcv=("h", "max"), ns3=("n", "max")).reset_index().rename(columns={"Sequence": "seq"})
+    g["y"] = g["hcv"]
+    return g
+
+
 def train(cfg, seed, outdir, quiet=False):
-    """Train one VAE; returns model, history, splits. Early stopping on validation loss at the final beta."""
+    """Train one (conditional) VAE; early stopping on validation loss at the final beta."""
     v = cfg["vae"]; set_seed(seed); os.makedirs(outdir, exist_ok=True)
-    corp = D.generator_corpus(cfg).to_frame("seq"); corp["y"] = 0
+    cond = bool(v.get("cond", False)); cdim = CDIM if cond else 0
+    corp = generator_table(cfg)
     trv, te = D.split(corp, seed, 0.1, cfg["data"]["cluster_jaccard"])
     tr, va = D.split(trv, seed, 0.1 / 0.9, cfg["data"]["cluster_jaccard"])
     ml = cfg["data"]["max_len"]
     (xt, yt), (xv, yv) = encode(tr.seq, ml), encode(va.seq, ml)
-    m = VAE(v["arch"], v["emb"], v["hidden"], v["latent"], v["dropout"], v["word_dropout"])
+    ct = cond_tensor(tr.seq, tr.hcv, tr.ns3) if cond else None
+    cv = cond_tensor(va.seq, va.hcv, va.ns3) if cond else None
+    m = VAE(v["arch"], v["emb"], v["hidden"], v["latent"], v["dropout"], v["word_dropout"], cdim)
     opt = torch.optim.Adam(m.parameters(), lr=v["lr"])
     hist, best, bad, state = [], 1e9, 0, None
     for ep in range(v["epochs"]):
         beta = v["beta"] * min(1.0, (ep + 1) / max(1, v["anneal_epochs"]))
-        a = run_epoch(m, xt, yt, v["batch"], beta, opt)
-        b = run_epoch(m, xv, yv, v["batch"], v["beta"])
-        hist.append(dict(epoch=ep, beta=beta, tr_loss=a[0], tr_rec=a[1], tr_kl=a[2], va_loss=b[0], va_rec=b[1], va_kl=b[2]))
-        if ep >= v["anneal_epochs"]:  # only compare once beta is final
-            if b[0] < best - 1e-3: best, bad, state = b[0], 0, {k: t.clone() for k, t in m.state_dict().items()}
+        a_ = run_epoch(m, xt, yt, ct, v["batch"], beta, opt)
+        b_ = run_epoch(m, xv, yv, cv, v["batch"], v["beta"])
+        hist.append(dict(epoch=ep, beta=beta, tr_loss=a_[0], tr_rec=a_[1], tr_kl=a_[2], va_loss=b_[0], va_rec=b_[1], va_kl=b_[2]))
+        if ep >= v["anneal_epochs"]:
+            if b_[0] < best - 1e-3: best, bad, state = b_[0], 0, {k: t.clone() for k, t in m.state_dict().items()}
             else:
                 bad += 1
                 if bad >= v["patience"]: break
     if state: m.load_state_dict(state)
     H = pd.DataFrame(hist); H.to_csv(f"{outdir}/history.csv", index=False)
-    torch.save(dict(state=m.state_dict(), v=v), f"{outdir}/vae.pt")
+    torch.save(dict(state=m.state_dict(), v=v, cdim=cdim), f"{outdir}/vae.pt")
     ntok = int((yt != PAD).sum()); nfeat = len(tr) * ml * V
     info = dict(params=n_params(m), train_seqs=len(tr), train_tokens=ntok, input_features_onehot=nfeat,
-                params_per_token=n_params(m) / ntok, best_val_loss=float(best), epochs_run=len(H))
+                params_per_token=n_params(m) / ntok, best_val_loss=float(best), epochs_run=len(H), conditional=cond)
     return m, H, dict(tr=tr, va=va, te=te), info
+
+
+def load_vae(path):
+    d = torch.load(path, map_location="cpu"); v = d["v"]
+    m = VAE(v["arch"], v["emb"], v["hidden"], v["latent"], v["dropout"], v["word_dropout"], d.get("cdim", 0))
+    m.load_state_dict(d["state"]); m.eval(); return m
+
+
+def sample_conditioned(m, n, maxlen, length=None, charge=None, gravy=None, hcv=1, ns3=0, temp=1.0, lo=5):
+    """Sample peptides with prompt: target flags + desired length/charge/hydrophobicity (None = typical value)."""
+    L = (length if length is not None else 16) / 50.0
+    ch = float(np.clip((charge if charge is not None else 1.0) / 10.0, -1, 1))
+    gv = (gravy if gravy is not None else -0.5) / 4.5
+    c = torch.tensor([[L, ch, gv, float(hcv), float(ns3)]] * n, dtype=torch.float32)
+    seqs, ok = m.sample(n, maxlen, temp, c=c)
+    return [s for s, e in zip(seqs, ok) if e and len(s) >= lo]
+
+
+def controllability(m, cfg, splits, judges, outdir, n=400, seed=0):
+    """Does the prompt actually steer the output? length, charge, hydrophobicity and target flags."""
+    set_seed(seed); ml = cfg["data"]["max_len"]; rows = []
+    for L in [10, 14, 18, 22, 25]:
+        g = sample_conditioned(m, n, ml, length=L)
+        rows.append(dict(prompt="length", target=L, n=len(g), achieved=float(np.mean([len(x) for x in g])) if g else np.nan,
+                         mae=float(np.mean([abs(len(x) - L) for x in g])) if g else np.nan))
+    for ch in [-2, 0, 2, 4, 6]:
+        g = sample_conditioned(m, n, ml, charge=ch)
+        rows.append(dict(prompt="charge", target=ch, n=len(g), achieved=float(np.mean([F.physchem(x)[2] for x in g])) if g else np.nan))
+    for gv in [-2.0, -1.0, 0.0, 1.0, 2.0]:
+        g = sample_conditioned(m, n, ml, gravy=gv)
+        rows.append(dict(prompt="gravy", target=gv, n=len(g), achieved=float(np.mean([F.physchem(x)[5] for x in g])) if g else np.nan))
+    for name, kw in [("other antiviral", dict(hcv=0, ns3=0)), ("HCV", dict(hcv=1, ns3=0)), ("HCV NS3 protease", dict(hcv=1, ns3=1))]:
+        g = sample_conditioned(m, n, ml, **kw)
+        row = dict(prompt="target", target=name, n=len(g))
+        if g and judges:
+            for jn in ["hcv_specific", "anti_hcv", "ns3"]:
+                row[f"{jn}_mean"] = float(judges[jn](g).mean())
+        rows.append(row)
+    df = pd.DataFrame(rows); df.to_csv(f"{outdir}/controllability.csv", index=False)
+    fig, ax = plt.subplots(1, 4, figsize=(16, 3.6))
+    for a_, p, lab in zip(ax[:3], ["length", "charge", "gravy"], ["length (aa)", "net charge", "GRAVY"]):
+        d = df[df["prompt"] == p]; a_.plot(d.target, d.achieved, "o-", c="#E4572E"); a_.plot(d.target, d.target, "--", c="#9AA5B1", label="ideal")
+        a_.set(xlabel=f"requested {lab}", ylabel=f"generated {lab} (mean)", title=f"Control of {p}"); a_.legend(frameon=False)
+        a_.spines[["top", "right"]].set_visible(False)
+    d = df[df["prompt"] == "target"]
+    if "hcv_specific_mean" in d:
+        a_ = ax[3]; w = .27
+        for i, (col, cc) in enumerate([("hcv_specific_mean", "#E4572E"), ("anti_hcv_mean", "#4C78A8"), ("ns3_mean", "#9AA5B1")]):
+            a_.bar(np.arange(len(d)) + (i - 1) * w, d[col], w, color=cc, label=col.replace("_mean", ""))
+        a_.set_xticks(range(len(d))); a_.set_xticklabels([t.replace(" ", "\n", 1) for t in d.target], fontsize=8)
+        a_.set_title("Target prompt vs judge score"); a_.legend(frameon=False, fontsize=8); a_.spines[["top", "right"]].set_visible(False)
+    plt.tight_layout(); plt.savefig(f"{outdir}/controllability.png", dpi=150); plt.close()
+    return df
 
 
 def js_aac(a, b):
@@ -157,7 +239,11 @@ def evaluate_generator(m, cfg, splits, n, temp, outdir, judges=None, seed=0):
     """Validity / uniqueness / novelty / diversity / distribution match / judge hit-rates vs random baselines."""
     os.makedirs(outdir, exist_ok=True); ml = cfg["data"]["max_len"]; lo, hi = cfg["data"]["gen_min"], cfg["data"]["gen_max"]
     set_seed(seed); rng = np.random.default_rng(seed)
-    seqs, ended = m.sample(n, ml, temp)
+    cc = None
+    if m.cdim:  # condition on a mix of real test prompts so the "unprompted" sample matches the data distribution
+        te = splits["te"]; ii = rng.integers(0, len(te), n)
+        cc = cond_tensor(te.seq.values[ii], te.hcv.values[ii], te.ns3.values[ii])
+    seqs, ended = m.sample(n, ml, temp, c=cc)
     valid = [s for s, e in zip(seqs, ended) if e and cfg["data"]["min_len"] <= len(s) <= ml]
     uniq = list(dict.fromkeys(valid))
     train_set = set(splits["tr"].seq) | set(splits["va"].seq)
@@ -178,7 +264,8 @@ def evaluate_generator(m, cfg, splits, n, temp, outdir, judges=None, seed=0):
     # reconstruction accuracy on held-out test sequences
     x, y = encode(splits["te"].seq, ml); m.eval()
     with torch.no_grad():
-        lg, _, _ = m(x, y); acc = ((lg.argmax(-1) == y) & (y != PAD)).sum().item() / (y != PAD).sum().item()
+        ct_ = cond_tensor(splits["te"].seq, splits["te"].hcv, splits["te"].ns3) if m.cdim else None
+        lg, _, _ = m(x, y, ct_); acc = ((lg.argmax(-1) == y) & (y != PAD)).sum().item() / (y != PAD).sum().item()
     rec["test_recon_token_acc"] = acc
     # judge hit-rates vs baselines of same size/length profile
     base = {"generated": inrange or nov}

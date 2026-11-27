@@ -50,6 +50,29 @@ def ns3(cfg):
     return d.rename(columns={"Sequence": "seq"})[["seq", "y"]].reset_index(drop=True)
 
 
+def hcv_specific(cfg):
+    """Harder control: HCV antiviral peptides (1) vs antiviral peptides against OTHER viruses (0), all from AVPdb.
+    Removes the 'AVPdb vs non-AVPdb' shortcut. Sequences found in both classes are dropped."""
+    c = cfg["data"]; d = load_avpdb(cfg)
+    d = d[d["Sequence"].str.len().between(c["min_len"], c["max_len"])].copy()
+    d["y"] = (d["Virus"].astype(str) == "Hepatitis C virus").astype(int)
+    g = d.groupby("Sequence")["y"].agg(["min", "max"]).reset_index()
+    g = g[g["min"] == g["max"]]
+    return g.rename(columns={"Sequence": "seq", "min": "y"})[["seq", "y"]].reset_index(drop=True)
+
+
+def toxicity(cfg):
+    """ToxinPred3 train/independent-test peptides (toxic=1). Exact train/test overlaps are removed from test."""
+    r = f"{cfg['paths']['raw']}/toxinpred3"
+    def rd(n, y):
+        s = pd.read_csv(f"{r}/{n}.csv", header=None)[0].map(clean_seq).dropna()
+        return pd.DataFrame({"seq": s.values, "y": y})
+    tr = pd.concat([rd("train_pos", 1), rd("train_neg", 0)]).drop_duplicates("seq")
+    te = pd.concat([rd("test_pos", 1), rd("test_neg", 0)]).drop_duplicates("seq")
+    te = te[~te.seq.isin(set(tr.seq))]
+    return tr.reset_index(drop=True), te.reset_index(drop=True)
+
+
 def _kmers(s, k=3):
     return {s[i:i + k] for i in range(len(s) - k + 1)} or {s}
 
@@ -68,6 +91,13 @@ def cluster(seqs, thr=0.5):
             if len(ks[i] & ks[j]) / len(ks[i] | ks[j]) >= thr:
                 p[f(i)] = f(j)
     return np.array([f(i) for i in range(len(seqs))])
+
+
+def random_split(df, seed, test_frac=0.2, label="y"):
+    """Naive stratified random split (used only for the leakage ablation)."""
+    from sklearn.model_selection import train_test_split
+    tr, te = train_test_split(df, test_size=test_frac, stratify=df[label], random_state=seed)
+    return tr.reset_index(drop=True), te.reset_index(drop=True)
 
 
 def split(df, seed, test_frac=0.2, thr=0.5, tries=400, label="y"):
@@ -110,10 +140,13 @@ def build_all(cfg, out="data/processed"):
     """Cleaned tables + overlap report between tasks and the generator corpus."""
     import os; os.makedirs(out, exist_ok=True)
     corp, a, n = generator_corpus(cfg), anti_hcv(cfg), ns3(cfg)
+    h = hcv_specific(cfg); ttr, tte = toxicity(cfg)
     corp.to_frame("seq").to_csv(f"{out}/avpdb_corpus.csv", index=False)
     a.to_csv(f"{out}/anti_hcv.csv", index=False); n.to_csv(f"{out}/ns3.csv", index=False)
     rep = {"corpus": len(corp), "anti_hcv": len(a), "anti_hcv_pos": int(a.y.sum()),
            "ns3": len(n), "ns3_pos": int(n.y.sum()),
+           "hcv_specific": len(h), "hcv_specific_pos": int(h.y.sum()),
+           "tox_train": len(ttr), "tox_test": len(tte), "tox_test_pos": int(tte.y.sum()),
            "overlap_anti_ns3": len(set(a.seq) & set(n.seq)),
            "overlap_anti_pos_corpus": len(set(a[a.y == 1].seq) & set(corp)),
            "overlap_anti_neg_corpus": len(set(a[a.y == 0].seq) & set(corp)),

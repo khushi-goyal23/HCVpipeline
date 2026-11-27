@@ -7,21 +7,26 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.linear_model import LogisticRegression
 from sklearn.svm import SVC
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.model_selection import StratifiedGroupKFold, cross_val_predict
+from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold, cross_val_predict
 from sklearn.metrics import (accuracy_score, f1_score, matthews_corrcoef, roc_auc_score, average_precision_score,
                              confusion_matrix, roc_curve, precision_recall_curve, balanced_accuracy_score)
 from xgboost import XGBClassifier
 from . import data as D, features as F
 
 warnings.filterwarnings("ignore")
-MODELS = ["LR", "SVM", "RF", "XGB"]
-PAL = {"LR": "#4C78A8", "SVM": "#F58518", "RF": "#54A24B", "XGB": "#B279A2"}
+MODELS = ["LR", "SVM", "RF", "XGB", "LGBM"]
+PAL = {"LR": "#4C78A8", "SVM": "#F58518", "RF": "#54A24B", "XGB": "#B279A2", "LGBM": "#8C6D31"}
+BIG = 3000  # above this many training sequences: no clustering (O(n^2)), plain stratified CV
 
 
 def make_clf(name, seed):
     if name == "LR": return LogisticRegression(C=1.0, max_iter=3000, class_weight="balanced", random_state=seed)
     if name == "SVM": return SVC(C=1.0, kernel="rbf", probability=True, class_weight="balanced", random_state=seed)
     if name == "RF": return RandomForestClassifier(300, min_samples_leaf=2, class_weight="balanced", n_jobs=1, random_state=seed)
+    if name == "LGBM":
+        from lightgbm import LGBMClassifier
+        return LGBMClassifier(n_estimators=200, max_depth=3, learning_rate=0.1, subsample=0.8, subsample_freq=1, colsample_bytree=0.8,
+                              class_weight="balanced", n_jobs=1, random_state=seed, verbose=-1)
     return XGBClassifier(n_estimators=200, max_depth=3, learning_rate=0.1, subsample=0.8, colsample_bytree=0.8,
                          eval_metric="logloss", n_jobs=1, random_state=seed)
 
@@ -35,18 +40,23 @@ def metrics(y, p, thr=0.5):
                 sens=tp / max(1, tp + fn), spec=tn / max(1, tn + fp), bacc=balanced_accuracy_score(y, yh))
 
 
-def run_task(task, df, seed, cfg, models=MODELS, keep_models=False):
+def run_task(task, df, seed, cfg, models=MODELS, keep_models=False, presplit=None, mode=None):
     """One seed on one task. Returns metric rows (+ probs and fitted objects if keep_models).
     Selection is fit once on the train split; CV AUC is therefore slightly optimistic, the locked test set is clean."""
     c = cfg["clf"]
-    tr, te = D.split(df, seed, cfg["data"]["test_frac"], cfg["data"]["cluster_jaccard"])
+    mode = mode or cfg["data"].get("split_mode", "cluster")
+    if presplit is not None: tr, te = presplit
+    elif mode == "random": tr, te = D.random_split(df, seed, cfg["data"]["test_frac"])
+    else: tr, te = D.split(df, seed, cfg["data"]["test_frac"], cfg["data"]["cluster_jaccard"])
     Xtr, Xte = F.featurize(tr.seq), F.featurize(te.seq)
     sc = StandardScaler().fit(Xtr)
     sel = F.MIVIF(c["n_mi"], c["vif"], seed).fit(sc.transform(Xtr), tr.y.values)
     A, B = sel.transform(sc.transform(Xtr)), sel.transform(sc.transform(Xte))
-    g = D.cluster(tr.seq.tolist(), cfg["data"]["cluster_jaccard"])
     k = max(2, min(c["cv"], int(tr.y.sum()), int((1 - tr.y).sum())))
-    cv = StratifiedGroupKFold(k, shuffle=True, random_state=seed)
+    if len(tr) > BIG or mode == "random":
+        g, cv = None, StratifiedKFold(k, shuffle=True, random_state=seed)
+    else:
+        g, cv = D.cluster(tr.seq.tolist(), cfg["data"]["cluster_jaccard"]), StratifiedGroupKFold(k, shuffle=True, random_state=seed)
     rows, probs, fitted = [], {}, {}
     for m in models:
         clf = make_clf(m, seed)
@@ -58,11 +68,19 @@ def run_task(task, df, seed, cfg, models=MODELS, keep_models=False):
         clf.fit(A, tr.y.values)
         p = clf.predict_proba(B)[:, 1]
         probs[m] = p; fitted[m] = clf
-        rows.append(dict(task=task, seed=seed, model=m, cv_auc=cvauc, n_feat=A.shape[1], **metrics(te.y.values, p)))
+        rows.append(dict(task=task, seed=seed, model=m, split=mode, cv_auc=cvauc, n_feat=A.shape[1], **metrics(te.y.values, p)))
     out = dict(rows=rows)
     if keep_models:
         out.update(tr=tr, te=te, probs=probs, fitted=fitted, sc=sc, sel=sel, Xte_sel=B, Xtr_sel=A)
     return out
+
+
+def task_jobs(cfg, seed, names=None):
+    """{task: (df, presplit)}. Toxicity uses the published independent test set and a seed-dependent 80% train subsample."""
+    out = {"anti_hcv": (D.anti_hcv(cfg), None), "hcv_specific": (D.hcv_specific(cfg), None), "ns3": (D.ns3(cfg), None)}
+    ttr, tte = D.toxicity(cfg)
+    out["toxicity"] = (ttr, (ttr.sample(frac=0.8, random_state=seed).reset_index(drop=True), tte))
+    return {k: v for k, v in out.items() if not names or k in names}
 
 
 def _clean(a):
@@ -105,15 +123,21 @@ def plot_task(task, res, outdir):
     for k, col in [(0, "#9AA5B1"), (1, "#E4572E")]: a.scatter(*Z[yy == k].T, s=8, c=col, alpha=.7, label=f"class {k}")
     a.legend(frameon=False); a.set_title(f"{task}: PCA of selected features"); _clean(a)
     plt.tight_layout(); plt.savefig(f"{outdir}/pca.png", dpi=150); plt.close()
+    from sklearn.manifold import TSNE
+    idx = np.random.default_rng(0).permutation(len(X))[:1500]
+    Z = TSNE(2, perplexity=30, random_state=0, init="pca").fit_transform(X[idx]); yy2 = yy[idx]
+    fig, a = plt.subplots(figsize=(4.5, 4))
+    for k, col in [(0, "#9AA5B1"), (1, "#E4572E")]: a.scatter(*Z[yy2 == k].T, s=8, c=col, alpha=.7, label=f"class {k}")
+    a.legend(frameon=False); a.set_title(f"{task}: t-SNE of selected features"); _clean(a)
+    plt.tight_layout(); plt.savefig(f"{outdir}/tsne.png", dpi=150); plt.close()
 
 
 def run_all(cfg, seed, outdir):
     """Single-seed full report for both supervised tasks + validation sanity check + fitted judges."""
     os.makedirs(outdir, exist_ok=True)
-    tasks = {"anti_hcv": D.anti_hcv(cfg), "ns3": D.ns3(cfg)}
     allrows, rep = [], {}
-    for t, df in tasks.items():
-        res = run_task(t, df, seed, cfg, keep_models=True)
+    for t, (df, ps) in task_jobs(cfg, seed).items():
+        res = run_task(t, df, seed, cfg, keep_models=True, presplit=ps)
         allrows += res["rows"]
         plot_task(t, res, f"{outdir}/{t}")
         rep[t] = D.split_report(res["tr"], res["te"])
@@ -134,15 +158,14 @@ def run_all(cfg, seed, outdir):
     return pd.DataFrame(allrows)
 
 
-def _one(seed, cfg):
-    tasks = {"anti_hcv": D.anti_hcv(cfg), "ns3": D.ns3(cfg)}
-    return [r for t, df in tasks.items() for r in run_task(t, df, seed, cfg)["rows"]]
+def _one(seed, cfg, names=None, mode=None):
+    return [r for t, (df, ps) in task_jobs(cfg, seed, names).items() for r in run_task(t, df, seed, cfg, presplit=ps, mode=mode)["rows"]]
 
 
-def seed_study(cfg, seeds, outdir, n_jobs=-1):
+def seed_study(cfg, seeds, outdir, n_jobs=-1, names=None, mode=None):
     """Repeat the whole classifier experiment over many seeds; pick the median-like seed (not the max)."""
     os.makedirs(outdir, exist_ok=True)
-    rows = joblib.Parallel(n_jobs=n_jobs, verbose=5)(joblib.delayed(_one)(s, cfg) for s in seeds)
+    rows = joblib.Parallel(n_jobs=n_jobs, verbose=5)(joblib.delayed(_one)(s, cfg, names, mode) for s in seeds)
     df = pd.DataFrame([r for rr in rows for r in rr]); df.to_csv(f"{outdir}/seed_metrics.csv", index=False)
     mt = ["acc", "f1", "auc"]
     df.groupby(["task", "model"])[mt + ["mcc"]].agg(["mean", "std"]).to_csv(f"{outdir}/seed_summary.csv")
@@ -164,3 +187,74 @@ def seed_study(cfg, seeds, outdir, n_jobs=-1):
         plt.tight_layout(); plt.savefig(f"{outdir}/seed_auc_{t}.png", dpi=150); plt.close()
     json.dump(pick, open(f"{outdir}/chosen_seed.json", "w"), indent=1)
     return pick
+
+
+GRIDS = {
+    "LR": {"C": [0.01, 0.1, 1, 10]},
+    "SVM": {"C": [0.5, 1, 5, 10], "gamma": ["scale", 0.01]},
+    "RF": {"n_estimators": [200, 500], "min_samples_leaf": [1, 2, 5], "max_features": ["sqrt", 0.3]},
+    "XGB": {"max_depth": [2, 3, 5], "learning_rate": [0.05, 0.1], "n_estimators": [100, 300]},
+    "LGBM": {"num_leaves": [4, 8, 16], "learning_rate": [0.05, 0.1], "n_estimators": [100, 300]},
+}
+
+
+def clf_grid(cfg, seed, outdir, names=("anti_hcv", "hcv_specific"), n_jobs=6):
+    """Tune each model on cluster-aware CV of the TRAIN split only; report test metrics for default vs tuned."""
+    from sklearn.model_selection import GridSearchCV
+    os.makedirs(outdir, exist_ok=True); rows, best = [], {}
+    for t, (df, ps) in task_jobs(cfg, seed, list(names)).items():
+        tr, te = ps if ps else D.split(df, seed, cfg["data"]["test_frac"], cfg["data"]["cluster_jaccard"])
+        Xtr, Xte = F.featurize(tr.seq), F.featurize(te.seq); sc = StandardScaler().fit(Xtr)
+        sel = F.MIVIF(cfg["clf"]["n_mi"], cfg["clf"]["vif"], seed).fit(sc.transform(Xtr), tr.y.values)
+        A, B = sel.transform(sc.transform(Xtr)), sel.transform(sc.transform(Xte))
+        g = D.cluster(tr.seq.tolist(), cfg["data"]["cluster_jaccard"])
+        cv = StratifiedGroupKFold(5, shuffle=True, random_state=seed)
+        for m in MODELS:
+            base = make_clf(m, seed); base.fit(A, tr.y.values)
+            d_auc = roc_auc_score(te.y.values, base.predict_proba(B)[:, 1])
+            gs = GridSearchCV(make_clf(m, seed), GRIDS[m], scoring="roc_auc", cv=cv, n_jobs=n_jobs, refit=True).fit(A, tr.y.values, groups=g)
+            t_auc = roc_auc_score(te.y.values, gs.predict_proba(B)[:, 1])
+            r = pd.DataFrame(gs.cv_results_)[["params", "mean_test_score", "std_test_score"]]; r["task"], r["model"] = t, m
+            r.to_csv(f"{outdir}/grid_{t}_{m}.csv", index=False)
+            best[f"{t}/{m}"] = dict(params=gs.best_params_, cv_auc=float(gs.best_score_), cv_auc_worst=float(r.mean_test_score.min()))
+            rows.append(dict(task=t, model=m, test_auc_default=d_auc, test_auc_tuned=t_auc, cv_auc_best=gs.best_score_,
+                             cv_auc_worst=r.mean_test_score.min(), n_configs=len(r)))
+    df = pd.DataFrame(rows); df.to_csv(f"{outdir}/tuning_summary.csv", index=False)
+    json.dump(best, open(f"{outdir}/best_params.json", "w"), indent=1, default=str)
+    tasks = df.task.unique(); fig, ax = plt.subplots(1, len(tasks), figsize=(5.5 * len(tasks), 3.8), squeeze=False)
+    for a, t in zip(ax[0], tasks):
+        d = df[df.task == t]; x = np.arange(len(d)); w = .38
+        a.bar(x - w / 2, d.test_auc_default, w, color="#9AA5B1", label="default"); a.bar(x + w / 2, d.test_auc_tuned, w, color="#E4572E", label="tuned (CV on train)")
+        a.set_xticks(x); a.set_xticklabels(d.model); a.set_ylim(0.5, 1); a.set(title=f"{t}: test ROC-AUC", ylabel="ROC-AUC"); a.legend(frameon=False)
+        a.spines[["top", "right"]].set_visible(False)
+    plt.tight_layout(); plt.savefig(f"{outdir}/tuning_effect.png", dpi=150); plt.close()
+    return df
+
+
+def compare_toxinpred3(cfg, our_metrics_csv, outdir, tox_path):
+    """External check: pretrained ToxinPred3 vs our toxicity model on the same published independent test set."""
+    from . import screen
+    os.makedirs(outdir, exist_ok=True)
+    _, te = D.toxicity(cfg)
+    p = screen.Toxin(tox_path).p_toxic(te.seq.tolist())
+    ext = dict(model="ToxinPred3 (pretrained)", **metrics(te.y.values, p))
+    ours = pd.read_csv(our_metrics_csv); ours = ours[ours.task == "toxicity"]
+    rows = [ext] + [dict(model=f"ours: {r.model}", **{k: r[k] for k in ["acc", "f1", "mcc", "auc", "prauc", "sens", "spec", "bacc"]}) for _, r in ours.iterrows()]
+    df = pd.DataFrame(rows); df.to_csv(f"{outdir}/toxicity_comparison.csv", index=False); return df
+
+
+def split_ablation_plot(random_csv, cluster_csv, out):
+    """Naive random split vs cluster-aware split: how much does leakage inflate test ROC-AUC? (mean +/- sd over seeds)"""
+    r, c = pd.read_csv(random_csv), pd.read_csv(cluster_csv)
+    r["split"], c["split"] = "random", "cluster-aware"
+    d = pd.concat([r, c]); d = d[d.task.isin(r.task.unique())]
+    s = d.groupby(["task", "model", "split"])["auc"].agg(["mean", "std"]).reset_index(); s.to_csv(out + "_summary.csv", index=False)
+    tasks = list(s.task.unique()); fig, ax = plt.subplots(1, len(tasks), figsize=(4.6 * len(tasks), 3.8), squeeze=False)
+    for a, t in zip(ax[0], tasks):
+        g = s[s.task == t]; ms = [m for m in MODELS if m in set(g.model)]; x = np.arange(len(ms)); w = .38
+        for i, (sp, col) in enumerate([("random", "#9AA5B1"), ("cluster-aware", "#E4572E")]):
+            q = g[g.split == sp].set_index("model").loc[ms]; a.bar(x + (i - .5) * w, q["mean"], w, yerr=q["std"], color=col, label=sp, capsize=2)
+        a.axhline(0.5, ls="--", c="#666", lw=.8); a.set_xticks(x); a.set_xticklabels(ms); a.set_ylim(0.3, 1); a.set(title=t, ylabel="test ROC-AUC"); a.legend(frameon=False, fontsize=8)
+        a.spines[["top", "right"]].set_visible(False)
+    plt.tight_layout(); plt.savefig(out + ".png", dpi=150); plt.close()
+    return s
