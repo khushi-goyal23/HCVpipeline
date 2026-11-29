@@ -20,11 +20,12 @@ def set_seed(s):
 
 
 CDIM = 5  # [length/50, net charge/10, GRAVY/4.5, is_HCV, is_NS3]
+FLAG_SCALE = 3.0  # target flags are scaled up so a pretrained decoder (trained with flags = 0) learns to use them quickly
 
 
 def cond_vec(seq, hcv=0, ns3=0):
     pc = F.physchem(seq)  # len, mw, net_charge, ..., gravy at index 5
-    return [len(seq) / 50.0, float(np.clip(pc[2] / 10.0, -1, 1)), pc[5] / 4.5, float(hcv), float(ns3)]
+    return [len(seq) / 50.0, float(np.clip(pc[2] / 10.0, -1, 1)), pc[5] / 4.5, float(hcv) * FLAG_SCALE, float(ns3) * FLAG_SCALE]
 
 
 def cond_tensor(seqs, hcv, ns3):
@@ -145,26 +146,78 @@ def train(cfg, seed, outdir, quiet=False):
     (xt, yt), (xv, yv) = encode(tr.seq, ml), encode(va.seq, ml)
     ct = cond_tensor(tr.seq, tr.hcv, tr.ns3) if cond else None
     cv = cond_tensor(va.seq, va.hcv, va.ns3) if cond else None
+    os_ = int(v.get("oversample_hcv", 1))
+    if os_ > 1:  # show HCV peptides more often so the target flags matter during fine-tuning
+        rep = np.r_[np.arange(len(tr)), np.repeat(np.where(tr.hcv.values == 1)[0], os_ - 1)]
+        xt, yt = xt[rep], yt[rep]; ct = ct[rep] if cond else None
     m = VAE(v["arch"], v["emb"], v["hidden"], v["latent"], v["dropout"], v["word_dropout"], cdim)
-    opt = torch.optim.Adam(m.parameters(), lr=v["lr"])
+    pre = v.get("pretrained")
+    if pre:
+        sd = torch.load(pre, map_location="cpu")["state"]; m.load_state_dict(sd)
+    lr = v.get("ft_lr", v["lr"]) if pre else v["lr"]
+    opt = torch.optim.Adam(m.parameters(), lr=lr, weight_decay=v.get("weight_decay", 0.0))
+    anneal = 1 if pre else v["anneal_epochs"]  # pretrained model already learned a latent space: no warm-up needed
     hist, best, bad, state = [], 1e9, 0, None
     for ep in range(v["epochs"]):
-        beta = v["beta"] * min(1.0, (ep + 1) / max(1, v["anneal_epochs"]))
+        beta = v["beta"] * min(1.0, (ep + 1) / max(1, anneal))
         a_ = run_epoch(m, xt, yt, ct, v["batch"], beta, opt)
         b_ = run_epoch(m, xv, yv, cv, v["batch"], v["beta"])
         hist.append(dict(epoch=ep, beta=beta, tr_loss=a_[0], tr_rec=a_[1], tr_kl=a_[2], va_loss=b_[0], va_rec=b_[1], va_kl=b_[2]))
-        if ep >= v["anneal_epochs"]:
+        if ep >= anneal:
             if b_[0] < best - 1e-3: best, bad, state = b_[0], 0, {k: t.clone() for k, t in m.state_dict().items()}
             else:
                 bad += 1
                 if bad >= v["patience"]: break
-    if state: m.load_state_dict(state)
+    if state and v.get("select_best", True): m.load_state_dict(state)
     H = pd.DataFrame(hist); H.to_csv(f"{outdir}/history.csv", index=False)
     torch.save(dict(state=m.state_dict(), v=v, cdim=cdim), f"{outdir}/vae.pt")
     ntok = int((yt != PAD).sum()); nfeat = len(tr) * ml * V
     info = dict(params=n_params(m), train_seqs=len(tr), train_tokens=ntok, input_features_onehot=nfeat,
                 params_per_token=n_params(m) / ntok, best_val_loss=float(best), epochs_run=len(H), conditional=cond)
     return m, H, dict(tr=tr, va=va, te=te), info
+
+
+def pretrain_corpus(cfg, cache="data/processed/pretrain_corpus.csv"):
+    """ToxinPred3 peptides (general bioactive/toxic/non-toxic peptides, len <= max_len) with every peptide removed that is
+    similar (3-mer Jaccard >= 0.5) to ANY AVPdb peptide, so pretraining cannot leak into AVPdb validation/test."""
+    if os.path.exists(cache): return pd.read_csv(cache).seq.tolist()
+    tr, te = D.toxicity(cfg); allp = pd.concat([tr, te]).seq.drop_duplicates()
+    allp = allp[allp.str.len().between(cfg["data"]["min_len"], cfg["data"]["max_len"])].tolist()
+    avp = [D._kmers(x) for x in D.generator_corpus(cfg)]
+    keep = []
+    for s_ in allp:
+        a = D._kmers(s_)
+        if all(len(a & r) / len(a | r) < cfg["data"]["cluster_jaccard"] for r in avp): keep.append(s_)
+    os.makedirs(os.path.dirname(cache), exist_ok=True); pd.DataFrame({"seq": keep}).to_csv(cache, index=False)
+    return keep
+
+
+def pretrain(cfg, seed, outdir):
+    """Pretrain the (conditional) VAE on the general peptide corpus; flags HCV/NS3 = 0."""
+    v = cfg["vae"]; set_seed(seed); os.makedirs(outdir, exist_ok=True)
+    seqs = pretrain_corpus(cfg); rng = np.random.default_rng(seed); idx = rng.permutation(len(seqs)); nv = max(200, len(seqs) // 20)
+    va, tr = [seqs[i] for i in idx[:nv]], [seqs[i] for i in idx[nv:]]
+    ml = cfg["data"]["max_len"]; cond = bool(v.get("cond", False))
+    (xt, yt), (xv, yv) = encode(tr, ml), encode(va, ml)
+    ct = cond_tensor(tr, [0] * len(tr), [0] * len(tr)) if cond else None
+    cv = cond_tensor(va, [0] * len(va), [0] * len(va)) if cond else None
+    m = VAE(v["arch"], v["emb"], v["hidden"], v["latent"], v["dropout"], v["word_dropout"], CDIM if cond else 0)
+    opt = torch.optim.Adam(m.parameters(), lr=v["lr"], weight_decay=v.get("weight_decay", 0.0))
+    hist, best, bad, state = [], 1e9, 0, None; ep_max = v.get("pre_epochs", 30)
+    for ep in range(ep_max):
+        beta = v["beta"] * min(1.0, (ep + 1) / max(1, v["anneal_epochs"]))
+        a_ = run_epoch(m, xt, yt, ct, v["batch"], beta, opt); b_ = run_epoch(m, xv, yv, cv, v["batch"], v["beta"])
+        hist.append(dict(epoch=ep, beta=beta, tr_loss=a_[0], tr_rec=a_[1], tr_kl=a_[2], va_loss=b_[0], va_rec=b_[1], va_kl=b_[2]))
+        if ep >= v["anneal_epochs"]:
+            if b_[0] < best - 1e-3: best, bad, state = b_[0], 0, {k: t.clone() for k, t in m.state_dict().items()}
+            else:
+                bad += 1
+                if bad >= 5: break
+        print(f"pretrain epoch {ep} train {a_[0]:.1f} val {b_[0]:.1f}", flush=True)
+    if state: m.load_state_dict(state)
+    pd.DataFrame(hist).to_csv(f"{outdir}/pretrain_history.csv", index=False)
+    torch.save(dict(state=m.state_dict(), v=v, cdim=CDIM if cond else 0), f"{outdir}/vae_pre.pt")
+    return dict(n_pretrain=len(tr), best_val_loss=float(best), epochs=len(hist))
 
 
 def load_vae(path):
@@ -178,7 +231,7 @@ def sample_conditioned(m, n, maxlen, length=None, charge=None, gravy=None, hcv=1
     L = (length if length is not None else 16) / 50.0
     ch = float(np.clip((charge if charge is not None else 1.0) / 10.0, -1, 1))
     gv = (gravy if gravy is not None else -0.5) / 4.5
-    c = torch.tensor([[L, ch, gv, float(hcv), float(ns3)]] * n, dtype=torch.float32)
+    c = torch.tensor([[L, ch, gv, float(hcv) * FLAG_SCALE, float(ns3) * FLAG_SCALE]] * n, dtype=torch.float32)
     seqs, ok = m.sample(n, maxlen, temp, c=c)
     return [s for s, e in zip(seqs, ok) if e and len(s) >= lo]
 
@@ -311,3 +364,58 @@ def plot_history(H, path):
     ax[1].set(xlabel="epoch", title="Train reconstruction vs KL"); ax[1].legend(frameon=False)
     for a in ax: a.spines[["top", "right"]].set_visible(False)
     plt.tight_layout(); plt.savefig(path, dpi=150); plt.close()
+
+
+def guided_generate(m, score_fn, n, maxlen, length=None, charge=None, gravy=None, hcv=1, ns3=0, rounds=6, keep=0.25,
+                    sigma=0.6, temp=1.0, seed=0, lo=5):
+    """Latent-space search: sample, score with an oracle (score_fn: list[str] -> array in [0,1]), keep the best latents,
+    perturb them, repeat. Returns (pool DataFrame with round and objective, per-round trace)."""
+    set_seed(seed)
+    L = (length if length is not None else 16) / 50.0
+    ch = float(np.clip((charge if charge is not None else 1.0) / 10.0, -1, 1)); gv = (gravy if gravy is not None else -0.5) / 4.5
+    c = torch.tensor([[L, ch, gv, float(hcv) * FLAG_SCALE, float(ns3) * FLAG_SCALE]] * n, dtype=torch.float32)
+    z = torch.randn(n, m.latent); pool, trace = {}, []
+    for r in range(rounds + 1):
+        seqs, ok = m.sample(n, maxlen, temp, z=z, c=c)
+        good = [i for i, (s, e) in enumerate(zip(seqs, ok)) if e and len(s) >= lo]
+        if not good: break
+        sc = np.full(n, -1.0); sc[good] = score_fn([seqs[i] for i in good])
+        for i in good:
+            if seqs[i] not in pool: pool[seqs[i]] = (r, sc[i])
+        trace.append(dict(round=r, mean=float(sc[good].mean()), top10=float(np.sort(sc[good])[-max(1, len(good) // 10):].mean())))
+        if r == rounds: break
+        top = np.argsort(-sc)[: max(2, int(keep * n))]
+        z = z[top][torch.randint(len(top), (n,))] + sigma * torch.randn(n, m.latent)
+    df = pd.DataFrame([dict(seq=s, round=v[0], objective=v[1]) for s, v in pool.items()])
+    return df, pd.DataFrame(trace)
+
+
+def evaluate_guidance(m, fns, cfg, outdir, seed=0, n=1000, rounds=6, length=16):
+    """Unguided (round 0) vs guided (final round) samples. Objective = HCV-specific score x (1 - toxicity).
+    anti_hcv and ns3 are NOT used by the objective, so their increase is an independent check against oracle hacking."""
+    corp = D.generator_corpus(cfg).tolist(); R = [D._kmers(x) for x in corp]
+    obj = lambda s: fns["hcv_specific"](s) * fns["nontoxic"](s)
+    out, traces = {}, {}
+    for name, kw in [("HCV", dict(hcv=1, ns3=0)), ("NS3", dict(hcv=1, ns3=1))]:
+        df, tr = guided_generate(m, obj, n, cfg["data"]["max_len"], length=length, rounds=rounds, seed=seed, **kw)
+        traces[name] = tr
+        for lab, d in [("unguided", df[df["round"] == 0]), ("guided", df[df["round"] == df["round"].max()])]:
+            s = d.seq.tolist()
+            sim = float(np.mean([max(len(D._kmers(x) & r) / len(D._kmers(x) | r) for r in R) for x in s[:200]]))
+            out[f"{name}|{lab}"] = dict(n=len(s), hcv_specific=float(fns["hcv_specific"](s).mean()), anti_hcv_heldout=float(fns["anti_hcv"](s).mean()),
+                                        ns3=float(fns["ns3"](s).mean()), nontoxic=float(fns["nontoxic"](s).mean()), mean_len=float(np.mean([len(x) for x in s])),
+                                        uniqueness=len(set(s)) / len(s), max_sim_to_avpdb=sim)
+    json.dump(out, open(f"{outdir}/guidance_summary.json", "w"), indent=1)
+    fig, ax = plt.subplots(1, 2, figsize=(10.5, 3.8))
+    for (name, tr), col in zip(traces.items(), ["#8B0000", "#A0522D"]):
+        ax[0].plot(tr["round"], tr["mean"], "o-", c=col, label=f"{name} prompt: mean"); ax[0].plot(tr["round"], tr["top10"], "--", c=col, alpha=.6, label=f"{name}: top 10%")
+    ax[0].set(xlabel="search round", ylabel="objective (HCV-specific x non-toxic)", title="Latent-space search"); ax[0].legend(frameon=False, fontsize=8)
+    mets = [("hcv_specific", "HCV-specific\n(guided)"), ("anti_hcv_heldout", "anti-HCV\n(held-out judge)"), ("nontoxic", "non-toxic\n(guided)")]
+    x = np.arange(len(mets)); w = .2
+    for i, (key, lab_, col) in enumerate([("HCV|unguided", "HCV prompt, unguided", "#E4CEC2"), ("HCV|guided", "HCV prompt, guided", "#8B0000"),
+                                          ("NS3|unguided", "NS3 prompt, unguided", "#D2B48C"), ("NS3|guided", "NS3 prompt, guided", "#A0522D")]):
+        ax[1].bar(x + (i - 1.5) * w, [out[key][k] for k, _ in mets], w, color=col, label=lab_)
+    ax[1].set_xticks(x); ax[1].set_xticklabels([l for _, l in mets], fontsize=8); ax[1].set(ylim=(0, 1), title="Effect of guidance"); ax[1].legend(frameon=False, fontsize=7)
+    for a in ax: a.spines[["top", "right"]].set_visible(False)
+    plt.tight_layout(); plt.savefig(f"{outdir}/guidance.png", dpi=150); plt.close()
+    return out

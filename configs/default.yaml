@@ -1,6 +1,6 @@
 seed: 45
 paths: {raw: data/raw, processed: data/processed, results: results, toxin_model: model/toxinpred3.0_model.pkl}
 data: {min_len: 5, max_len: 50, gen_min: 10, gen_max: 25, ns3_pos: 20, ns3_neg: 5, test_frac: 0.2, cluster_jaccard: 0.5}
-vae: {arch: gru, emb: 16, hidden: 128, latent: 16, dropout: 0.3, word_dropout: 0.2, beta: 0.1, anneal_epochs: 20, epochs: 80, batch: 64, lr: 0.003, patience: 12, cond: true}
+vae: {arch: gru, emb: 16, hidden: 128, latent: 16, dropout: 0.3, word_dropout: 0.2, beta: 0.1, anneal_epochs: 20, epochs: 40, batch: 64, lr: 0.003, patience: 12, cond: true, pretrained: results/pretrain/vae_pre.pt, ft_lr: 0.001, oversample_hcv: 3}
 gen: {n: 5000, temperature: 1.0}
 clf: {n_mi: 150, vif: 10.0, cv: 5}

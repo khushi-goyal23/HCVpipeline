@@ -27,10 +27,10 @@ def pipeline(path):
     box(ax, 11.0, 4.45, 1.9, 1.1, "Judges\nanti-HCV\nHCV-specific\nNS3/4A, toxicity", fc="#FBE3DA", ec=ACC, fs=8.5, bold=True)
     for a, b in [(2.3, 2.9), (5.0, 5.6), (7.7, 8.3), (10.5, 11.0)]: arrow(ax, (a, 5.0), (b, 5.0))
     # row B
-    box(ax, 0.1, 1.35, 2.2, 1.1, "Generator corpus\nAVPdb, 1,785 unique\npeptides (5-50 aa)", fs=8.5)
-    box(ax, 2.9, 1.35, 2.1, 1.1, "Split 80/10/10\n(cluster-aware)\nprompt flags:\nHCV, NS3", fs=8.5)
+    box(ax, 0.1, 1.35, 2.2, 1.1, "Pretraining corpus\n10,420 general peptides\n(similar-to-AVPdb\nremoved)", fs=8)
+    box(ax, 2.9, 1.35, 2.1, 1.1, "Fine-tune on AVPdb\n1,511 train peptides\nflags: HCV, NS3\nearly stopping", fs=8)
     box(ax, 5.6, 1.35, 2.1, 1.1, "Conditional\nGRU-VAE\n122k parameters", fc="#FBE3DA", ec=ACC, fs=9, bold=True)
-    box(ax, 8.3, 1.35, 2.2, 1.1, "Prompted sampling\ntarget, length 10-25,\ncharge, hydrophobicity", fs=8.5)
+    box(ax, 8.3, 1.35, 2.2, 1.1, "Guided sampling\nprompt: target, length,\ncharge, hydrophobicity;\nlatent search on judges", fs=8)
     box(ax, 11.0, 1.35, 1.9, 1.1, "Filter and rank\nnovel, non-toxic,\nscores kept\nseparate", fs=8.5)
     for a, b in [(2.3, 2.9), (5.0, 5.6), (7.7, 8.3), (10.5, 11.0)]: arrow(ax, (a, 1.9), (b, 1.9))
     arrow(ax, (11.95, 4.45), (11.95, 2.45), color=ACC)  # judges -> filter
@@ -59,7 +59,7 @@ def vae(path):
     arrow(ax, (4.5, 0.85), (4.5, 2.2), color="#C9A227", ls="--"); ax.text(4.6, 1.4, "to encoder", fontsize=8, color="#8a6d00")
     arrow(ax, (8.0, 0.85), (8.05, 2.2), color="#C9A227", ls="--"); ax.text(8.15, 1.4, "joined to z", fontsize=8, color="#8a6d00")
     box(ax, 10.3, 3.8, 2.6, 0.9, "Training loss =\ncross-entropy + beta * KL\n(beta 0.1, annealed)", fs=8.5)
-    box(ax, 10.3, 0.35, 2.6, 0.95, "Generation: draw z ~ N(0, I),\nchoose c, decode token by token", fc="white", fs=8.5)
+    box(ax, 10.3, 0.2, 2.6, 1.2, "Pretrained on general peptides,\nthen fine-tuned on AVPdb.\nGeneration: z ~ N(0, I) or searched,\nchoose c, decode token by token", fc="white", fs=8)
     ax.text(0.1, 4.8, "Conditional sequence VAE: 122,567 trainable parameters, 29,921 training tokens", fontsize=11, fontweight="bold", color=INK)
     plt.tight_layout(); plt.savefig(path, dpi=200); plt.close()
 

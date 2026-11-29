@@ -1,0 +1,5 @@
+config,val_rec_best,gap,test_recon_token_acc,novelty,aac_js_vs_real,len_ks_vs_real,anti_hcv|generated|frac_pos,hcv_specific|generated|frac_pos
+"A2 baseline, flag x3",46.798,17.93,0.285,0.998,0.062,0.101,0.373,0.203
+"D2 pretrained 40ep, flag x3",37.813,5.592,0.376,1.0,0.061,0.068,0.309,0.171
+G2 pretrained 80ep no early stop,37.813,14.687,0.376,1.0,0.061,0.068,0.309,0.171
+H2 pretrained 80ep dropout 0.4,38.309,11.779,0.369,1.0,0.062,0.067,0.319,0.178

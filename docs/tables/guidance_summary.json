@@ -1,0 +1,42 @@
+{
+ "HCV|unguided": {
+  "n": 1000,
+  "hcv_specific": 0.2574599403194835,
+  "anti_hcv_heldout": 0.43122660236073634,
+  "ns3": 0.33900098586664473,
+  "nontoxic": 0.6302463468214548,
+  "mean_len": 15.914,
+  "uniqueness": 1.0,
+  "max_sim_to_avpdb": 0.08521672015044816
+ },
+ "HCV|guided": {
+  "n": 1000,
+  "hcv_specific": 0.6167973660078534,
+  "anti_hcv_heldout": 0.5637552318077196,
+  "ns3": 0.3780116049816215,
+  "nontoxic": 0.7602986544653384,
+  "mean_len": 16.136,
+  "uniqueness": 1.0,
+  "max_sim_to_avpdb": 0.11886953668512373
+ },
+ "NS3|unguided": {
+  "n": 1000,
+  "hcv_specific": 0.37626340338039826,
+  "anti_hcv_heldout": 0.5664658294427208,
+  "ns3": 0.3495420740676864,
+  "nontoxic": 0.7006212366114323,
+  "mean_len": 15.702,
+  "uniqueness": 1.0,
+  "max_sim_to_avpdb": 0.11404987650950982
+ },
+ "NS3|guided": {
+  "n": 1000,
+  "hcv_specific": 0.718878544385949,
+  "anti_hcv_heldout": 0.7053888754758447,
+  "ns3": 0.40820839898681927,
+  "nontoxic": 0.7810654893551425,
+  "mean_len": 15.426,
+  "uniqueness": 1.0,
+  "max_sim_to_avpdb": 0.20290311726240298
+ }
+}

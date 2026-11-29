@@ -1,0 +1,5 @@
+config,val_rec_best,gap,test_recon_token_acc,novelty,aac_js_vs_real,len_ks_vs_real,anti_hcv|generated|frac_pos,hcv_specific|generated|frac_pos
+J2 fixed 20ep lr2e-3,38.369,8.438,0.368,1.0,0.049,0.068,0.363,0.203
+K2 fixed 12ep lr1e-3,37.813,3.435,0.382,1.0,0.052,0.068,0.318,0.185
+"L2 oversample HCV x3, best-val",37.936,12.0,0.375,1.0,0.047,0.067,0.357,0.21
+"M2 oversample x3, fixed 15ep",37.944,10.283,0.379,1.0,0.05,0.071,0.361,0.218

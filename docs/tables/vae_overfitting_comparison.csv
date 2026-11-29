@@ -1,0 +1,15 @@
+config,val_rec_best,gap,test_recon_token_acc,novelty,aac_js_vs_real,len_ks_vs_real,anti_hcv|generated|frac_pos,hcv_specific|generated|frac_pos
+A baseline,45.605,18.509,0.296,0.999,0.056,0.082,0.377,0.179
+B weight decay 1e-4,46.378,20.095,0.294,0.999,0.059,0.089,0.382,0.178
+C strong dropout (0.5/0.4),46.066,12.333,0.288,0.999,0.053,0.074,0.389,0.206
+D pretrained + fine-tune,37.506,5.2,0.375,1.0,0.066,0.069,0.292,0.178
+E pretrained + wd + dropout 0.4,38.014,3.261,0.367,1.0,0.065,0.068,0.296,0.178
+"F pretrained, low lr",37.358,3.17,0.375,1.0,0.07,0.067,0.286,0.187
+"A2 baseline, flag x3",46.798,17.93,0.285,0.998,0.062,0.101,0.373,0.203
+"D2 pretrained 40ep, flag x3",37.813,5.592,0.376,1.0,0.061,0.068,0.309,0.171
+G2 pretrained 80ep no early stop,37.813,14.687,0.376,1.0,0.061,0.068,0.309,0.171
+H2 pretrained 80ep dropout 0.4,38.309,11.779,0.369,1.0,0.062,0.067,0.319,0.178
+J2 fixed 20ep lr2e-3,38.369,8.438,0.368,1.0,0.049,0.068,0.363,0.203
+K2 fixed 12ep lr1e-3,37.813,3.435,0.382,1.0,0.052,0.068,0.318,0.185
+"L2 oversample HCV x3, best-val",37.936,12.0,0.375,1.0,0.047,0.067,0.357,0.21
+"M2 oversample x3, fixed 15ep",37.944,10.283,0.379,1.0,0.05,0.071,0.361,0.218

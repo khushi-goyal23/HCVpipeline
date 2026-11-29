@@ -2,7 +2,7 @@
 
 This file gives you every fact, number and figure you need for the final paper. It deliberately contains **no paragraphs to copy**: the instructions say the paper must be in your own words, and Turnitin checks AI score (< 20%) and similarity (< 15%). Write each section yourself from the bullets.
 
-## 0. Submission checklist (deadline 28 Nov 2026; 20% of marks lost per day late)
+## 0. Submission checklist (deadline extended to 30 Nov 2026, 11:59 pm; 20% of marks lost per day late)
 - Folder `SLGroup_11/` with subfolders `Paper/` and `Data_Codes/` (wrong names cost 20% of marks).
 - `Paper/SLgroup_11.PDF` (PDF only) plus the Turnitin report in `Paper/`.
 - `Data_Codes/` gets this repository (code) and the data files. The raw data is not in git: copy `data/raw/` from the project machine.
@@ -54,14 +54,19 @@ Facts about the data worth stating: 69 sequences appear in both the anti-HCV and
 - Hyperparameter grids per model (`tables/classifier_best_params.json`, `tables/classifier_tuning_summary.csv`).
 
 **3.4 Generator (`src/vae.py`)**
-- Character-level sequence VAE over 20 amino acids + padding/start/end tokens. Encoder: embedding (16), GRU, linear layers for mean and log-variance of a 16-dim latent. Decoder: GRU initialised from the latent through a linear layer, then a softmax over the vocabulary.
-- Loss = reconstruction cross-entropy + beta x KL. KL annealed linearly over the first 20 epochs to beta = 0.1; 20% character dropout on decoder inputs; dropout 0.3; Adam, lr 0.003, batch 64, early stopping on validation loss.
-- **Conditional version:** a 5-number condition vector (length/50, net charge/10, GRAVY/4.5, HCV flag, NS3 flag) is concatenated to the encoder state and to the latent before decoding. At generation time you choose the prompt.
-- Size: 122,567 trainable parameters, 29,921 training tokens (4.1 parameters per token). GRU chosen over LSTM from the sweep; hidden size 128 chosen as the best trade-off with at most about 5 parameters per training token. This addresses the professor's point on parameters vs inputs.
-- Sampling: draw a latent from N(0, I), decode token by token with temperature 1.
+- Character-level sequence VAE over 20 amino acids plus padding/start/end tokens. Encoder: embedding (16), GRU (128 units), linear layers for mean and log-variance of a 16-dim latent. Decoder: GRU initialised from the latent through a linear layer, softmax over the vocabulary.
+- Loss = reconstruction cross-entropy + beta x KL (beta 0.1, annealed over 20 epochs when training from scratch); 20% character dropout on decoder inputs; dropout 0.3; Adam.
+- **Conditional:** a 5-number condition vector (length/50, net charge/10, GRAVY/4.5, HCV flag x3, NS3 flag x3) is concatenated to the encoder state and to the latent. The flags are scaled by 3 so a pretrained decoder learns to use them quickly.
+- **Two-stage training:** (1) pretraining on 10,420 general peptides (ToxinPred3 peptides of length 5-50 with every peptide removed whose 3-mer Jaccard similarity to ANY AVPdb peptide is >= 0.5, so nothing similar to the evaluation data is seen); 30 epochs, flags = 0. (2) Fine-tuning on the 1,511 AVPdb training peptides: lr 0.001, HCV-labelled peptides shown 3 times, early stopping on validation loss (patience 12, at most 40 epochs).
+- Size: 122,567 trainable parameters = 4.1 per unique AVPdb training token (29,921 tokens) and about 0.5 per token if the pretraining corpus is counted. Hidden size 128 chosen from the sweep; GRU chosen over LSTM.
+- Sampling: latent drawn from N(0, I) (or searched, see 3.5), decoded token by token, temperature 1.
+
+**3.4b Guided generation (`src/vae.py: guided_generate`)**
+- Latent-space search: draw 1,000-1,500 latents for a prompt; decode; score with an objective; keep the top 25% of latents; perturb them with Gaussian noise (sigma 0.6); repeat for 6 rounds.
+- Objective = HCV-specific probability x (1 - toxicity probability). The anti-HCV and NS3/4A judges are NOT in the objective, so their change is an independent check against the search exploiting one scorer.
 
 **3.5 Screening and filtering (`run.py`, `src/screen.py`)**
-- Generated peptides are scored by the four classifiers (anti-HCV, HCV-specific, NS3/4A, toxicity). Filters: length 10-25, not already in AVPdb, 3-mer similarity to AVPdb below 0.8, predicted toxicity below 0.5. Scores are kept separate, never merged into one number.
+- Generated peptides are scored by the four classifiers (anti-HCV, HCV-specific, NS3/4A, toxicity). Filters: length 10-25, not already in AVPdb, 3-mer similarity to AVPdb below 0.8, predicted toxicity below 0.5. The four scores stay visible separately; only the search objective combines two of them.
 
 **3.6 Dashboard (`app/app.py`)**
 - Streamlit app: suggested prompts (target-specific, length 10-25, property-based), live generation, paste-a-sequence scoring, model-report tab. Optional section; take a screenshot for a figure.
@@ -101,54 +106,70 @@ Median-like seeds (reproducibility): anti-HCV 45, HCV-specific 3, NS3/4A 79, tox
 ### 4.4 Toxicity model vs pretrained ToxinPred3 (`tables/toxicity_vs_toxinpred3.csv`)
 - Same independent test set (2,208 peptides). ToxinPred3 pretrained: accuracy 0.889, F1 0.887, MCC 0.779, ROC-AUC 0.950. Ours (random forest): accuracy 0.876, F1 0.873, MCC 0.753, ROC-AUC 0.938. Ours used 80% of the training data.
 
-### 4.5 Generator hyperparameter sweep (48 configurations; Figures 5-6, `tables/vae_sweep_48_configs.csv`)
-- Grid: GRU or LSTM x hidden {64, 128, 256} x latent {16, 32} x dropout {0.1, 0.3} x beta {0.1, 0.5}.
-- Generation score = test reconstruction accuracy minus composition distance minus length distance (penalised if validity < 0.9 or novelty < 0.9).
-- Findings: GRU beat LSTM on average (mean score 0.088 vs 0.045; reconstruction accuracy 0.263 vs 0.180). Bigger hidden size scored better (mean 0.033, 0.074, 0.093 for 64, 128, 256) but parameters per training token rose from 1.5 to 18. Latent size and dropout had small effects. Chosen: GRU, hidden 128, latent 16, dropout 0.3, beta 0.1 (4.3 parameters per token, rank 3 overall and best under 5 parameters per token).
+### 4.5 Generator architecture sweep (48 configurations; Figures 5-6, `tables/vae_sweep_48_configs.csv`)
+- Grid: GRU or LSTM x hidden {64, 128, 256} x latent {16, 32} x dropout {0.1, 0.3} x beta {0.1, 0.5}; score = reconstruction accuracy minus composition and length distances (penalised if validity or novelty < 0.9).
+- GRU beat LSTM on average (mean score 0.088 vs 0.045). Larger hidden sizes scored better but raised parameters per training token from 1.5 to 18. Latent size and dropout had small effects. Hidden 128 chosen (best score under 5 parameters per token).
 
-### 4.6 Generator quality (Figures 1-3, `tables/vae_*_20_seeds.csv`)
-| Measure (mean over 20 seeds) | Unconditional | Conditional |
-|---|---|---|
-| Validity | 0.990 +/- 0.004 | 0.995 +/- 0.002 |
-| Uniqueness | about 0.99 | see csv |
-| Novelty (not in training set) | 0.991 +/- 0.003 | 0.998 +/- 0.003 |
-| Diversity (1 - mean 3-mer Jaccard) | 0.997 | 0.998 |
-| Composition distance to real data (Jensen-Shannon) | 0.038 +/- 0.004 | 0.058 +/- 0.010 |
-| Length distribution gap (KS statistic) | 0.182 +/- 0.030 | 0.105 +/- 0.021 |
-| Test reconstruction accuracy | 0.287 +/- 0.024 | 0.296 +/- 0.018 |
-| Anti-HCV judge: fraction predicted positive, generated | 0.435 +/- 0.027 | 0.384 +/- 0.047 |
-| Same, composition-matched random peptides | 0.299 +/- 0.022 | 0.297 +/- 0.014 |
-| HCV-specific judge: positive fraction, generated vs random | n/a | 0.196 +/- 0.036 vs 0.140 +/- 0.013 |
+### 4.6 Overfitting study of the generator (`tables/vae_overfitting_comparison.csv`, Figure 25)
+- Problem found: the baseline VAE reached a per-peptide training reconstruction loss of about 29 nats against about 49 on validation (gap about 20), still widening during training.
+- Compared on 3 seeds each (validation reconstruction loss, lower is better; reconstruction accuracy on test): baseline 45.6 / 0.296; weight decay 1e-4: 46.4 / 0.294 (no help); strong dropout 0.5 and 0.4: 46.1 / 0.288 (gap smaller, 12.3 vs 18.5); pretrained then fine-tuned: 37.5 / 0.375 (-18% loss, +27% accuracy).
+- Memorisation check (seed 8, NS3 prompt, 249 samples): without pretraining 48 samples were exact copies of AVPdb peptides and the mean maximum similarity to AVPdb was 0.55; with pretraining 0 copies and similarity 0.15. The baseline's strong response to the NS3 prompt (HCV-specific score 0.91) was therefore partly memorisation; the pretrained model responds more weakly (0.36 to 0.38) but honestly.
+- Trade-off: pretrained models control length and charge almost exactly; target steering is weaker. This is why guided generation (4.8) is used for target-directed output.
 
-Median-like VAE seeds: unconditional 8, conditional 16.
-Baselines in Figure 3: generated vs real held-out AVPdb peptides vs composition-matched random vs uniform random peptides. The NS3/4A judge scores generated and random peptides alike, which confirms it carries no signal.
+### 4.7 Generator quality, final pipeline, 20 seeds (mean +/- sd; `tables/vae_seed_study_final.csv`)
+| Measure | Value |
+|---|---|
+| Validity / uniqueness / novelty (not in AVPdb training set) | 1.000 / 1.000 / 1.000 |
+| Diversity (1 - mean 3-mer Jaccard) | 0.998 |
+| Mean maximum 3-mer similarity to AVPdb | 0.085 +/- 0.003 |
+| Test reconstruction accuracy | 0.383 +/- 0.022 (0.296 without pretraining) |
+| Composition distance to real data (Jensen-Shannon) | 0.048 +/- 0.008 |
+| Length distribution gap (KS statistic) | 0.076 +/- 0.016 |
+| Anti-HCV judge, fraction predicted positive: generated (unguided) vs composition-matched random | 0.376 +/- 0.050 vs 0.317 +/- 0.022 |
+| HCV-specific judge, same comparison | 0.216 +/- 0.033 vs 0.163 +/- 0.019 |
 
-### 4.7 Controllability of the conditional model (Figure 4, `tables/controllability.csv`)
-- Requested length 10/14/18/22/25 gave mean generated length 10.7/13.0/15.9/19.0/21.6: monotone, but compressed at the long end (mean absolute error 1.6 to 3.6 residues).
-- Requested net charge -2 to 6 gave mean charge -1.4/0.2/1.8/3.4/5.1; requested GRAVY -2 to 2 gave -1.64/-0.92/-0.06/0.82/1.68. Monotone control.
-- Target prompt, mean HCV-specific score: other-antiviral prompt 0.21; HCV 0.27; HCV + NS3 protease 0.56.
+Median-like VAE seed: 16. Figure 3 compares generated, real held-out, composition-matched random and uniform random peptides.
 
-### 4.8 Validation set (18 sequences)
+### 4.7b Controllability (Figure 4, `tables/controllability.csv`, seed 8)
+- Requested length 10/14/18/22/25 gave mean length 9.9/13.9/17.9/21.7/24.5; requested net charge -2/0/2/4/6 gave -1.5/0.1/2.0/3.8/5.4; requested GRAVY -2/-1/0/1/2 gave -1.59/-0.86/0.06/0.99/1.84.
+- Target prompt, mean HCV-specific score: other-antiviral prompt 0.20; HCV 0.26; HCV + NS3 protease 0.36.
+
+### 4.8 Guided generation (Figure 22, `tables/guidance_summary.json`; 20-seed means)
+| Prompt, length 16 | HCV-specific (objective) | Anti-HCV (held-out judge) | Non-toxic (objective) | Max similarity to AVPdb |
+|---|---|---|---|---|
+| HCV, unguided | 0.257 +/- 0.015 | 0.446 +/- 0.014 | 0.644 +/- 0.024 | 0.084 |
+| HCV, guided | 0.584 +/- 0.031 | 0.535 +/- 0.024 | 0.740 +/- 0.016 | 0.114 |
+| NS3, unguided | 0.380 +/- 0.041 | 0.568 +/- 0.034 | 0.708 +/- 0.029 | 0.119 |
+| NS3, guided | 0.712 +/- 0.032 | 0.687 +/- 0.032 | 0.788 +/- 0.011 | 0.198 |
+- All peptides stay unique and novel; length is preserved. The held-out judge (trained on different data and negatives) also rises, which is evidence the search is not only exploiting the objective classifiers. All judges are still trained on AVPdb-derived positives, so this remains a computational result.
+
+### 4.9 Over/underfitting diagnostics for the classifiers (Figures 23-24, `tables/classifier_train_cv_test_gap.csv`)
+- Tree models reach about 1.0 ROC-AUC on their training data but cluster-aware CV (about 0.93) and the locked test (about 0.92) agree, so the test score is a consistent estimate and not a collapse. LR and SVM show larger train-test gaps (0.11-0.12) on the small anti-HCV and HCV-specific sets. Toxicity has a small gap (0.01-0.06) because it has 7,000 training peptides.
+- Learning curves: anti-HCV test AUC rises from about 0.6-0.78 at 100 peptides to about 0.93 at 300 and then plateaus; HCV-specific plateaus by about 600; toxicity is still rising slowly (0.906 to 0.938), so more data would help a little. NS3/4A stays at about 0.5 whatever the training size while training AUC rises: overfitting on data with no signal; more of the same data would not fix it.
+
+### 4.10 Validation set (18 sequences)
 - Pred-AHCP's 18 validation sequences: our random forest classified all 18 correctly in the seed-45 run. With only 18 sequences this is a sanity check, not evidence of accuracy.
 
 ## 5. Innovation (what goes beyond the literature we reviewed)
-1. A conditional peptide VAE whose prompts steer both target (HCV / NS3 protease) and properties, so that "target-specific", "length 10-25" and "property-based" requests are served by the model itself.
-2. Cluster-aware splits with matched label and length distributions, plus a measured comparison with random splits (leakage is quantified, not just mentioned).
-3. An HCV-specific task (HCV vs other-virus antivirals) that removes the "AVPdb vs non-AVPdb" shortcut present in the original anti-HCV benchmark.
-4. Capacity-aware model selection: parameters per training token reported and used in model choice.
-5. Large-scale reproducibility study: 100 seeds for classifiers, 20 for the generator, with the median-like seed reported instead of the maximum.
-6. Generator evaluation against random baselines with several complementary metrics, instead of reporting one accuracy number.
+1. A conditional peptide VAE whose prompts steer target (HCV / NS3 protease) and properties (length, charge, hydrophobicity).
+2. Transfer learning for small peptide corpora: pretraining on general peptides (with everything similar to the evaluation data removed) cuts validation loss by about 18% and removes the memorisation seen without it.
+3. Latent-space search guided by predicted HCV-specificity and non-toxicity, validated on a held-out judge.
+4. Cluster-aware splits with matched label and length distributions, plus a measured comparison with random splits (leakage is quantified).
+5. An HCV-specific task that removes the "AVPdb vs non-AVPdb" shortcut present in the original anti-HCV benchmark.
+6. Capacity-aware model selection (parameters per training token) and explicit over/underfitting diagnostics (train/CV/test gaps, learning curves, train/validation VAE curves).
+7. Large reproducibility study: 100 seeds for classifiers, 20 for the generator, median-like seed reported instead of the maximum.
 
 ## 6. Limitations (state them plainly in the paper)
-1. AVPdb is both the generator corpus and the source of positive labels; judge scores measure resemblance to known antivirals, not wet-lab activity. All scores are computational predictions.
-2. Pred-AHCP negatives are "other bioactive peptides", so the anti-HCV task partly learns "AVPdb-like"; the HCV-specific task reduces but does not remove this.
-3. The NS3/4A data is tiny and dominated by alanine-scan series; there is no generalisable signal.
-4. The 18-sequence validation set is too small for statistics.
-5. Feature selection is fit once on the training split, so CV AUC is slightly optimistic; only the locked-test numbers are unbiased.
-6. Reconstruction accuracy is low (about 0.3): the decoder carries much of the information.
-7. Length control weakens at the long end.
-8. The generator study uses 20 seeds, not 100, because of CPU cost.
-9. Toxicity labels come from a database; our model used 80% of the training set per seed.
+1. AVPdb is both the generator corpus and the source of positive labels; judge scores measure resemblance to known antivirals, not activity. All results are computational predictions without wet-lab confirmation.
+2. The guided search optimises classifier scores. The held-out judge reduces but cannot remove the risk that the search exploits shared biases of AVPdb-derived classifiers.
+3. Pred-AHCP negatives are "other bioactive peptides"; the HCV-specific task reduces but does not remove this bias.
+4. NS3/4A data is tiny and dominated by alanine-scan series; the model has no generalisable signal (AUC 0.41-0.56).
+5. The 18-sequence validation set is too small for statistics.
+6. Classifier CV AUC is slightly optimistic (feature selection fit once on the training split); only the locked-test numbers are unbiased.
+7. The VAE still has a train/validation gap (reconstruction loss about 26 vs 41 nats) although it is early-stopped; weaker target steering than the memorising baseline is the price of generalisation.
+8. The pretraining corpus contains toxic peptides, so unconditional samples can resemble toxins; the toxicity filter addresses this only approximately (our toxicity model: AUC 0.94).
+9. The generator study uses 20 seeds, not 100, because of CPU cost.
+10. Length control weakens slightly at the extremes; toxicity labels are database-derived.
 
 ## 7. Reading list (check authors, year and venue yourself before citing; some entries may be in your pre-midsem review)
 - Kingma and Welling, "Auto-Encoding Variational Bayes", ICLR 2014.
@@ -165,17 +186,21 @@ Baselines in Figure 3: generated vs real held-out AVPdb peptides vs composition-
 ## 8. Figure map (all in `docs/figures/`)
 | File | Use in paper |
 |---|---|
-| fig01_generator_training_curves | training loss, reconstruction vs KL |
-| fig02_generator_distributions | generated vs real length and amino acid composition |
+| fig01_generator_training_curves | VAE loss: reconstruction vs KL |
+| fig02_generator_distributions | generated vs real length and composition |
 | fig03_judge_hit_rates | generated vs real vs random baselines |
 | fig04_prompt_controllability | control of length, charge, GRAVY, target |
-| fig05_vae_sweep_hyperparameter_effects, fig06_vae_capacity_vs_quality | generator hyperparameter study |
+| fig05, fig06 | generator architecture sweep |
 | fig07-fig09 | anti-HCV ROC/PR, metrics, feature importance |
 | fig10, fig11, fig12 | HCV-specific, toxicity, NS3/4A ROC/PR |
-| fig13-fig17 | seed studies |
+| fig13-fig17 | classifier seed studies |
 | fig18_split_ablation_random_vs_cluster | leakage |
 | fig19_classifier_tuning_effect | tuning |
-You will also want an architecture diagram of the VAE and a pipeline flow diagram; draw these yourself (they are not generated by the code).
+| fig20_pipeline_overview, fig21_vae_architecture | diagrams |
+| fig22_guided_generation | latent-space search and held-out check |
+| fig23_classifier_train_cv_test_gap, fig24_classifier_learning_curves | over/underfitting of classifiers |
+| fig25_vae_train_val_gap | VAE generalisation gap |
+| dash_generate_results, dash_screen, dash_generate_empty | dashboard screenshots |
 
 ## 9. Reproducing or re-running anything
 README lists every command. Quick start: `python run.py all --seed 45 --vae-seed 8 --tag final2` (needs the three data folders in `data/raw/`).

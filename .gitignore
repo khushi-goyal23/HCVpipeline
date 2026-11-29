@@ -10,3 +10,6 @@ model/
 data/processed/
 sweeps/*/cfg*/
 data/
+
+!app/artifacts/*.pt
+sweeps/reg_compare*/*_s*/
