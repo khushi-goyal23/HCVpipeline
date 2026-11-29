@@ -52,6 +52,16 @@ def score_card(label, p, good_high=True, note=""):
 
 st.title("HCV peptide studio")
 st.markdown('<p class="sub">Generate candidate anti-hepatitis C peptides from a prompt, then screen them. Computational predictions only, not laboratory evidence.</p>', unsafe_allow_html=True)
+with st.expander("How to use this page"):
+    st.markdown("""
+**Generate.** Describe the peptide you want (target, length, charge, hydrophobicity) and press Generate. The model invents new sequences, then scores each one. The table shows the 15 best.
+
+**Read the scores (0 to 1).** *HCV-specific*: looks like a peptide that fights HCV rather than another virus. *Anti-HCV*: resembles known anti-HCV peptides. *Toxicity*: lower is better. A good candidate is high, high, low. The scores are model predictions, not laboratory results.
+
+**Options.** *Optimise* runs an extra search that favours peptides the models score well. *Exclude predicted toxic* and *Novel only* filter the list.
+
+**Screen a peptide.** Paste any sequence to get its scores. **About the models** shows the evidence: how well prompts steer the output and how accurate the classifiers are.
+""")
 t1, t2, t3 = st.tabs(["Generate", "Screen a peptide", "About the models"])
 
 TARGETS = ["HCV (general)", "HCV NS3 protease", "Other antiviral (control)"]
@@ -126,5 +136,15 @@ with t3:
 
 **Screening.** Separate classifiers for anti-HCV activity, HCV-specificity and toxicity, evaluated on held-out peptides that are dissimilar to the training peptides. The NS3/4A model has too little data to be reliable and is shown for transparency only.""")
     rep = os.path.join(ART, "report")
-    for title, f in [("Prompts steer the output", "controllability.png"), ("Generated vs real vs random peptides", "judge_hit_rates.png"), ("Classifier ROC curves: HCV-specific", "hcv_specific_roc_pr.png"), ("Classifier ROC curves: toxicity", "toxicity_roc_pr.png")]:
-        if os.path.exists(os.path.join(rep, f)): st.subheader(title); st.image(os.path.join(rep, f))
+    for title, f, cap in [
+        ("Prompts steer the output", "controllability.png",
+         "Each orange line is the length, charge or hydrophobicity the model produced for the value requested; the dashed diagonal is a perfect match. The bars on the right show the scores of peptides generated for each target prompt."),
+        ("Searching the latent space improves the scores", "guidance.png",
+         "Left: the search objective (HCV-specific score x non-toxicity) rises over search rounds. Right: before and after the search. The anti-HCV score was not part of the objective, so its rise is an independent check. This is what the Optimise option does."),
+        ("Generated vs real vs random peptides (plain sampling, no search)", "judge_hit_rates.png",
+         "Fraction of peptides each classifier calls positive. Without the search, generated peptides score close to random ones; the search above is what raises the scores."),
+        ("Classifier accuracy: HCV-specific", "hcv_specific_roc_pr.png",
+         "ROC curve (left): the closer to the top-left corner the better; the number in the legend is the area under the curve (1.0 perfect, 0.5 guessing). Precision-recall curve (right): the higher the better."),
+        ("Classifier accuracy: toxicity", "toxicity_roc_pr.png", "Same reading as above, on a held-out test set of 2,208 peptides.")]:
+        if os.path.exists(os.path.join(rep, f)):
+            st.subheader(title); st.image(os.path.join(rep, f)); st.markdown(f'<p class="note">{cap}</p>', unsafe_allow_html=True)
